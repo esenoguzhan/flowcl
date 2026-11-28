@@ -299,3 +299,19 @@ def test_status_and_request_log(world):
     by_seq = {line.get("seq"): line for line in lines if line["kind"] == "infer"}
     assert by_seq[99]["error"] is None and len(by_seq[99]["actions"]) == 16
     assert "not the trained one" in by_seq[100]["error"] and by_seq[100]["actions"] is None
+
+
+def test_fixed_noise_ignores_the_request_seed_and_says_so(world):
+    checkpoint = world.root / "run" / "checkpoints" / "final.pt"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(piper_tasks.TASKS, world.task.name, world.task)
+        fixed = PiperPolicyService(checkpoint, device="cpu", dataset_dir=world.root / "piper", fixed_noise_seed=7)
+    meta = fixed.metadata()
+    assert (meta["noise"], meta["fixed_noise_seed"]) == ("fixed", 7)
+    assert world.service.metadata()["noise"] == "per_request"
+    a = fixed.infer(good_request(world, seed=1))["actions"]
+    b = fixed.infer(good_request(world, seed=2))["actions"]
+    c = fixed.infer(good_request(world))["actions"]
+    assert a == b == c
+    assert world.service.infer(good_request(world, seed=1))["actions"] != world.service.infer(
+        good_request(world, seed=2))["actions"]

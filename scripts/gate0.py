@@ -104,6 +104,10 @@ def main() -> None:
                         help="'all' or comma-separated cameras that get shadows.")
     parser.add_argument("--checkpoint-every", type=int, default=0,
                         help="Also write checkpoints/step_N.pt every N steps (0 = final.pt only).")
+    parser.add_argument("--vision-trainable-blocks", type=int, default=0,
+                        help="Train the last N blocks of the DINOv2 backbone (a Piper test; 0 = frozen, as in §0).")
+    parser.add_argument("--vision-lr-scale", type=float, default=0.1,
+                        help="The opened blocks' learning rate as a multiple of --lr.")
     args = parser.parse_args()
 
     if args.n_episodes is not None or args.train_steps < 30000:
@@ -141,6 +145,8 @@ def main() -> None:
         augment_shadow_map_share=args.augment_shadow_map_share,
         augment_shadow_cameras=args.augment_shadow_cameras,
         checkpoint_every=args.checkpoint_every,
+        vision_trainable_blocks=args.vision_trainable_blocks,
+        vision_lr_scale=args.vision_lr_scale,
     )
     if args.no_eval:
         for ref in refs:

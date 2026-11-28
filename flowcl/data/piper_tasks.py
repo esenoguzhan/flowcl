@@ -133,6 +133,24 @@ NEW_GRAPE_HO10 = PiperSource(
     held_out=(3, 7, 16, 23, 28, 34, 64, 69, 70, 73),
 )
 PURPLE_GRAPE_PLATE = "pick up the purple grape and put it on the blue plate"
+# The 27 Nov 2026 session (16:02-16:47, same table, camera and light as new_grape, lamps on toward the end), 39
+# episodes recorded to fill the two layouts where the trimmed policies failed on held-out scenes that day
+# (runs/2026-11-27_piper_held_out_rollouts.md): the plate next to the base (0-11, 28-31, 37-38, the last six long
+# carries) and the grape next to the plate (12-27, 34). Each checked: one grasp at 49-51 mm, released over the
+# plate, start and end at the start pose, the camera within 0.6 px of new_grape's. Left out of the held-out
+# comparison: 2, 17, 22, 36 lie within 45 px (grape and plate together) of held-out scenes 64, 28, 34, 7, so they
+# would give those scenes away; 31 released on the plate's rim (left out everywhere). Episode 15 has the operator's
+# hand in view in its last 10 frames, after the end trim's cut (frame 222 of 243).
+NEW_GRAPE_2 = PiperSource(
+    folder="new_grape_2",
+    sha256="3570e57c2afbbd3c51e39810e69b67b552158c71f2675003c2ec6457f8e9fe7c",
+    exclude=(2, 17, 22, 31, 36),
+)
+NEW_GRAPE_2_ALL = PiperSource(
+    folder="new_grape_2",
+    sha256="3570e57c2afbbd3c51e39810e69b67b552158c71f2675003c2ec6457f8e9fe7c",
+    exclude=(31,),
+)
 
 
 def _sized_crop(name: str, language: str, sources: tuple[PiperSource, ...], n_episodes: int, size: int,
@@ -305,6 +323,29 @@ TASKS: dict[str, PiperTask] = {
                  " Each demo starts as the reach begins and ends as the arm reaches home."),
             )
             for suffix, source, holdout in (("_336", NEW_GRAPE, 0), ("_ho10_336", NEW_GRAPE_HO10, 10))
+        ),
+        # new_grape (both trims) with the 27 Nov targeted demos. The held-out variant keeps new_grape's ten held
+        # out (they come last in the cache), so its checks score the same scenes as new_grape_trim2_ho10_336; the
+        # other trains on everything but new_grape_2's episode 31, for real use, its checks measuring fit only.
+        *(
+            PiperTask(
+                name=name,
+                language=PURPLE_GRAPE_PLATE,
+                sources=sources,
+                n_episodes=n,
+                holdout=holdout,
+                notes="new_grape and new_grape_2 at 336 x 336, masked where the operator and the leader arm are."
+                      " Each demo starts as the reach begins and ends as the arm reaches home." + notes,
+                embodiment="agilex_piper_table2_336",
+                trim_start_rad=TRIM_START_RAD,
+                trim_end_rad=TRIM_END_RAD,
+            )
+            for name, sources, n, holdout, notes in (
+                ("new_grape_plus_trim2_ho10_336", (NEW_GRAPE_HO10, NEW_GRAPE_2), 90 + 34, 10,
+                 " new_grape's 10 held-out demos held out; new_grape_2's 2, 17, 22, 31, 36 left out."),
+                ("new_grape_plus_trim2_336", (NEW_GRAPE, NEW_GRAPE_2_ALL), 90 + 38, 0,
+                 " Nothing held out; new_grape_2's 31 left out."),
+            )
         ),
     )
 }

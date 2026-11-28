@@ -108,9 +108,33 @@ class FrozenVisionEncoder(nn.Module):
 
         # The one trainable part of the visual path (§4.1).
         self.patch_projection = nn.Linear(feature_dim, d_model)
+        # Blocks at the end of a DINOv2 backbone opened to training by set_trainable_blocks (0: frozen, §0).
+        self.trainable_blocks = 0
 
         if self.frozen:
             _assert_frozen(self.backbone, f"vision backbone {backbone}")
+
+    def set_trainable_blocks(self, k: int) -> list[str]:
+        """Let the last ``k`` transformer blocks of a DINOv2 backbone and its final LayerNorm train.
+
+        A single-task Piper test (27 Nov 2026), not the thesis model: §0 keeps the encoder frozen in
+        every continual run, and ``k = 0`` (the default everywhere) changes nothing. The backbone stays
+        in eval mode (DINOv2 has neither BatchNorm nor active dropout), and only the opened blocks keep
+        activations for the backward pass, since autograd starts at the first one. Returns the names
+        of the backbone parameters that now train.
+        """
+        k = int(k)
+        if k == 0:  # layer[-0:] would select every block
+            return []
+        if not self.backbone_name.startswith("dinov2"):
+            raise ValueError(f"set_trainable_blocks supports DINOv2 backbones only, not {self.backbone_name!r}")
+        layers = self.backbone.encoder.layer
+        if not 0 < k <= len(layers):
+            raise ValueError(f"k must be in 1..{len(layers)}, got {k}")
+        for module in (*layers[len(layers) - k:], self.backbone.layernorm):
+            module.requires_grad_(True)
+        self.trainable_blocks = k
+        return [n for n, p in self.backbone.named_parameters() if p.requires_grad]
 
     def train(self, mode: bool = True):  # noqa: D102
         super().train(mode)
@@ -119,13 +143,13 @@ class FrozenVisionEncoder(nn.Module):
             self.backbone.eval()
         return self
 
-    @torch.no_grad()
     def _features(self, images: torch.Tensor) -> torch.Tensor:
-        """Backbone features for ``(B, 3, H, W)`` float images, without gradients."""
+        """Backbone features for ``(B, 3, H, W)`` float images: without gradients, unless blocks
+        were opened by :meth:`set_trainable_blocks` (and gradients are on)."""
         if self.is_scratch_cnn:
             raise RuntimeError("_features is only for the frozen path")
-        out = self.backbone(pixel_values=images).last_hidden_state
-        return out
+        with torch.set_grad_enabled(self.trainable_blocks > 0 and torch.is_grad_enabled()):
+            return self.backbone(pixel_values=images).last_hidden_state
 
     def forward(self, images: torch.Tensor) -> torch.Tensor:
         """Project one camera's frames to trunk tokens.

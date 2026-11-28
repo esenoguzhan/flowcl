@@ -57,13 +57,18 @@ def main() -> None:
     parser.add_argument("--log-dir", type=Path, default=None)
     parser.add_argument("--video-crf", type=video_crf_arg, default=VIDEO_CRF,
                         help="Pass frames through the recorder's video at this crf, as training saw them, or 'none'.")
+    parser.add_argument("--fixed-noise", type=int, default=None, metavar="SEED",
+                        help="Sample every request with this one noise seed, ignoring the request's (a variant, "
+                             "reported apart from zero-shot runs; default: per-request noise).")
     args = parser.parse_args()
 
     n_demos = args.n_demos if args.n_demos is not None else trained_n_demos(args.checkpoint)
     run = args.checkpoint.resolve().parent.parent.name
-    log_dir = args.log_dir or repo_root() / "results" / "piper_serve" / f"{run}__{args.checkpoint.stem}"
+    fixed = "" if args.fixed_noise is None else f"__fixednoise{args.fixed_noise}"
+    log_dir = args.log_dir or repo_root() / "results" / "piper_serve" / f"{run}__{args.checkpoint.stem}{fixed}"
     service = PiperPolicyService(args.checkpoint, device=args.device, n_demos=n_demos, seed=args.seed,
-                                 log_path=log_dir / "requests.jsonl", video_crf=args.video_crf)
+                                 log_path=log_dir / "requests.jsonl", video_crf=args.video_crf,
+                                 fixed_noise_seed=args.fixed_noise)
     meta = service.metadata()
     print(f"[serve_piper] {meta['checkpoint']} (sha256 {meta['checkpoint_sha256'][:16]}…), "
           f"run {meta['run_id']}, {meta['n_demos_trained']} training demos", flush=True)
@@ -71,6 +76,8 @@ def main() -> None:
     print(f"[serve_piper] start pose {meta['start_pose']}; held out "
           f"{[(h['dataset'], h['episode_index']) for h in meta['held_out']]}", flush=True)
     print(f"[serve_piper] logging to {log_dir / 'requests.jsonl'}", flush=True)
+    if args.fixed_noise is not None:
+        print(f"[serve_piper] FIXED NOISE: every request sampled with seed {args.fixed_noise}", flush=True)
     server = make_server(service, args.host, args.port)
     print(f"[serve_piper] listening on http://{args.host}:{server.server_address[1]}/", flush=True)
     try:

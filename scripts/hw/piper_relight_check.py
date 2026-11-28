@@ -16,6 +16,15 @@ Measures (executed ticks 1-8 of each chunk only; every episode weighted equally)
 * ``opening_recall``: in the chunk containing the recorded first crossing of 20 mm by the gripper
   command, the prediction opens past 20 mm within its first 8 ticks; ``opening_deferred``: it opens
   only in ticks 9-16; ``premature``: an earlier chunk already opens;
+* ``release_recall``: the carry starts where the recorded command first falls to 20 mm or below
+  after it was wider than 60 mm, and the release is its next rise above 20 mm; a chunk starting
+  in the carry, at or before the release, first predicts the gripper past 20 mm within 1 s
+  (15 ticks) of the recorded release, on any of its 16 ticks (a later chunk's input already shows
+  the recorded opening: the measured gripper widens 4-8 ticks after the release command);
+  ``release_premature`` (carry-time opening): a chunk starting in the carry opens on an executed
+  tick more than 1 s before the recorded release (the grape would drop). Until 28 Nov both were
+  per chunk (the release chunk's executed ticks; any earlier carry chunk), which scored openings
+  2-9 ticks off the recorded one as misses or drops;
 * ``approach_mae``: joint MAE over the chunks starting in the 2 s before the recorded close (the
   close onset of piper_session_diag.py, on the command);
 * ``mae``: joint MAE over every chunk;
@@ -48,6 +57,7 @@ from flowcl.train.checkpoint import load_checkpoint  # noqa: E402
 OPEN_M = 0.02
 K = 8
 RATE_HZ = 15.0
+RELEASE_TOL = 15  # ticks (1 s): an opening this close to the recorded release is on time
 
 
 def close_onset(gripper_mm: np.ndarray) -> int | None:
@@ -61,7 +71,21 @@ def close_onset(gripper_mm: np.ndarray) -> int | None:
     return int(wide[0] + below[0]) if len(below) else None
 
 
-def measures(pred, rec, valid, ticks, state, t_open, t_close) -> dict:
+def carry_and_release(gripper_mm: np.ndarray) -> tuple[int | None, int | None]:
+    """The recorded command's carry start (first tick at or below 20 mm after it was wider than
+    60 mm) and release (the next tick above 20 mm); None where the recording has none."""
+    wide = np.where(gripper_mm > 60.0)[0]
+    if not len(wide):
+        return None, None
+    shut = np.where(gripper_mm[wide[0]:] <= OPEN_M * 1000.0)[0]
+    if not len(shut):
+        return None, None
+    t_carry = int(wide[0] + shut[0])
+    up = np.where(gripper_mm[t_carry:] > OPEN_M * 1000.0)[0]
+    return t_carry, (int(t_carry + up[0]) if len(up) else None)
+
+
+def measures(pred, rec, valid, ticks, state, t_open, t_close, t_carry=None, t_release=None) -> dict:
     ex = valid.copy()
     ex[:, K:] = False
     err = np.abs(pred[..., :6] - rec[..., :6]).mean(-1)
@@ -77,6 +101,14 @@ def measures(pred, rec, valid, ticks, state, t_open, t_close) -> dict:
         out["opening_recall"] = float(opens)
         out["opening_deferred"] = float(not opens and g_late.max() > OPEN_M)
         out["premature"] = float(any(np.where(ex[j], pred[j, :, 6], -np.inf).max() > OPEN_M for j in range(ci)))
+    if t_carry is not None and t_release is not None:
+        starts = np.asarray(ticks)
+        at = starts[:, None] + np.arange(pred.shape[1])[None, :]  # each predicted tick's episode tick
+        opens = (pred[..., 6] > OPEN_M) & valid & (starts >= t_carry)[:, None]  # chunks that start in the carry
+        onset = starts + np.argmax(opens, axis=1)  # each chunk's first tick past 20 mm
+        on_time = opens.any(1) & (starts <= t_release) & (np.abs(onset - t_release) <= RELEASE_TOL)
+        out["release_recall"] = float(on_time.any())
+        out["release_premature"] = float((opens & ex & (at < t_release - RELEASE_TOL)).any())
     moving = [j for j in range(len(ticks)) if np.abs(rec[j, K - 1, :6] - state[ticks[j], :6]).max() > 0.05]
     if moving:
         j = moving[0]
@@ -132,10 +164,11 @@ def main() -> None:
         g_mm = ep.action[:, 6] * 1000.0
         t_open = int(np.argmax(ep.action[:, 6] > OPEN_M)) if (ep.action[:, 6] > OPEN_M).any() and ep.action[0, 6] <= OPEN_M else None
         t_close = close_onset(g_mm)
+        t_carry, t_release = carry_and_release(g_mm)
 
         def run(e):
             c = predict_chunks(policy, spec, stats, e, device, seed, args.batch_size)
-            return measures(c.predicted, c.recorded, c.valid, c.ticks, ep.state, t_open, t_close)
+            return measures(c.predicted, c.recorded, c.valid, c.ticks, ep.state, t_open, t_close, t_carry, t_release)
 
         clean = run(ep)
         gen = torch.Generator().manual_seed(seed)
@@ -146,17 +179,20 @@ def main() -> None:
         rows["clean"].append(clean)
         rows["front_maps"].append(avg(fm))
         rows["front_maps_wrist"].append(avg(fmw))
-        per_episode.append({"raw_episode_index": int(raw), "t_open": t_open, "t_close": t_close, "clean": clean,
+        per_episode.append({"raw_episode_index": int(raw), "t_open": t_open, "t_close": t_close,
+                            "t_carry": t_carry, "t_release": t_release, "clean": clean,
                             "front_maps": avg(fm), "front_maps_wrist": avg(fmw)})
         print(f"[relight] episode {raw}: clean mae {clean['mae']:.4f}, maps mae {avg(fm)['mae']:.4f}, "
               f"opening clean/maps {clean.get('opening_recall')}/{avg(fm).get('opening_recall')}", flush=True)
-    keys = ("mae", "approach_mae", "opening_recall", "opening_deferred", "premature", "plausible_reach", "reach_cosine")
+    keys = ("mae", "approach_mae", "opening_recall", "opening_deferred", "premature", "plausible_reach", "reach_cosine",
+            "release_recall", "release_premature")
     summary = {c: {k: mean_of(r, k) for k in keys} for c, r in rows.items()}
     for c, s in summary.items():
         print(f"[relight] {c:16s} " + ", ".join(f"{k} {v:.4f}" if v is not None else f"{k} -" for k, v in s.items()))
     out = args.out or args.checkpoint.parent.parent / "relight_check.json"
     out.write_text(json.dumps({"checkpoint": str(args.checkpoint), "eval_task": task.name, "maps": str(args.maps),
                                "maps_sha256": provenance.get("maps_sha256"), "seed": args.seed,
+                               "release_tol_ticks": RELEASE_TOL,
                                "summary": summary, "per_episode": per_episode}, indent=1) + "\n")
     print(f"[relight] wrote {out}")
 

@@ -170,7 +170,9 @@ class PiperPolicyService:
 
     Inference is serialised by a lock, so concurrent requests queue rather than share
     the GPU. Without a ``seed`` in the request, the noise comes from one generator
-    seeded at start, so a server restart replays the same noise sequence.
+    seeded at start, so a server restart replays the same noise sequence. With
+    ``fixed_noise_seed`` every request gets the same noise, whatever seed it sends (a
+    variant of 27 Nov 2026 for steadier plans; off by default, reported apart).
     """
 
     def __init__(
@@ -182,6 +184,7 @@ class PiperPolicyService:
         seed: int = 0,
         log_path: Path | None = None,
         video_crf: int | None = None,
+        fixed_noise_seed: int | None = None,
     ) -> None:
         self.checkpoint = Path(checkpoint)
         self.video_crf = video_crf      # frames go through the recorder's video first; None: as sent
@@ -199,6 +202,7 @@ class PiperPolicyService:
         self.sha256 = _sha256(self.checkpoint)
         self.seed = int(seed)
         self.generator = torch.Generator().manual_seed(self.seed)
+        self.fixed_noise_seed = None if fixed_noise_seed is None else int(fixed_noise_seed)
         self.lock = threading.Lock()          # one inference at a time
         self._status_lock = threading.Lock()  # bookkeeping never waits for the GPU
         self.started = time.time()
@@ -245,6 +249,8 @@ class PiperPolicyService:
             "n_demos_trained": self.summary["n_demos"],
             "euler_steps": self.policy.euler_steps,
             "server_seed": self.seed,
+            "noise": "per_request" if self.fixed_noise_seed is None else "fixed",
+            "fixed_noise_seed": self.fixed_noise_seed,
             "video_crf": self.video_crf,
         }
 
@@ -299,7 +305,10 @@ class PiperPolicyService:
             raise RequestError(f"seed must be a non-negative integer, got {seed!r}")
         frames = self.policy_inputs(request.get("images"))
         t1 = time.perf_counter()
-        generator = torch.Generator().manual_seed(seed) if seed is not None else self.generator
+        if self.fixed_noise_seed is not None:
+            generator = torch.Generator().manual_seed(self.fixed_noise_seed)
+        else:
+            generator = torch.Generator().manual_seed(seed) if seed is not None else self.generator
         actions = self.sample(frames, state, generator)
         t2 = time.perf_counter()
         if not np.isfinite(actions).all():

@@ -74,6 +74,12 @@ class TrainConfig:
     # Write ``checkpoints/step_{N}.pt`` every ``checkpoint_every`` steps besides final.pt
     # (honoured by flowcl.train.pipeline.train_on_tasks). 0 = off.
     checkpoint_every: int = 0
+    # The last ``vision_trainable_blocks`` blocks of a DINOv2 backbone (and its final LayerNorm) train at
+    # ``lr * vision_lr_scale`` (FrozenVisionEncoder.set_trainable_blocks, applied by train_on_tasks right
+    # after the policy is built). A single-task Piper test of 27 Nov 2026; 0 = the frozen encoder of §0,
+    # every other run.
+    vision_trainable_blocks: int = 0
+    vision_lr_scale: float = 0.1
 
 
 @dataclass
@@ -180,19 +186,26 @@ def build_optimizer(
         return torch.optim.SGD(params, lr=cfg.lr, momentum=0.0, weight_decay=0.0)
     if cfg.optimizer != "adamw":
         raise ValueError(f"unknown optimizer {cfg.optimizer!r}")
-    decay, no_decay = [], []
+    decay, no_decay, vision_decay, vision_no_decay = [], [], [], []
     for name, param in policy.named_parameters():
         if not param.requires_grad:
             continue
-        (no_decay if param.ndim <= 1 else decay).append(param)
+        if name.startswith("vision_encoder.backbone."):  # only when blocks were opened to training
+            (vision_no_decay if param.ndim <= 1 else vision_decay).append(param)
+        else:
+            (no_decay if param.ndim <= 1 else decay).append(param)
 
-    return torch.optim.AdamW(
-        [
-            {"params": decay, "weight_decay": cfg.weight_decay},
-            {"params": no_decay, "weight_decay": 0.0},
-        ],
-        lr=cfg.lr,
-    )
+    groups = [
+        {"params": decay, "weight_decay": cfg.weight_decay},
+        {"params": no_decay, "weight_decay": 0.0},
+    ]
+    if vision_decay or vision_no_decay:
+        vision_lr = cfg.lr * cfg.vision_lr_scale
+        groups += [
+            {"params": vision_decay, "weight_decay": cfg.weight_decay, "lr": vision_lr},
+            {"params": vision_no_decay, "weight_decay": 0.0, "lr": vision_lr},
+        ]
+    return torch.optim.AdamW(groups, lr=cfg.lr)
 
 
 def schedule_factor(cfg: TrainConfig, step: int) -> float:
@@ -296,6 +309,15 @@ def train_one_task(
     """
     from flowcl.methods.base import TaskContext
     from flowcl.methods.seq_ft import SeqFT
+
+    vision = getattr(policy, "vision_encoder", None)
+    opened = getattr(vision, "trainable_blocks", 0)
+    if opened != cfg.vision_trainable_blocks:
+        raise ValueError(
+            f"cfg.vision_trainable_blocks is {cfg.vision_trainable_blocks} but the policy's vision encoder has "
+            f"{opened} blocks open: call policy.vision_encoder.set_trainable_blocks before training "
+            "(train_on_tasks does)"
+        )
 
     if method is None:
         method = SeqFT()

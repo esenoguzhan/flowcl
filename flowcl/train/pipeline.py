@@ -168,6 +168,11 @@ def train_on_tasks(
     )
 
     policy = build_policy(raw_policy_cfg, spec, pretrained=pretrained)
+    # Before the parameter report, so the saved checkpoint counts the opened blocks as trainable.
+    opened = policy.vision_encoder.set_trainable_blocks(train_cfg.vision_trainable_blocks)
+    if opened:
+        print(f"[flowcl] vision backbone: last {train_cfg.vision_trainable_blocks} blocks train "
+              f"({len(opened)} tensors) at lr x {train_cfg.vision_lr_scale}", flush=True)
     report = policy.parameter_report()
     print(
         f"[flowcl] trainable {report['trainable'] / 1e6:.1f}M, "

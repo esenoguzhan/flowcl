@@ -272,6 +272,20 @@ def test_new_grape_trim_variants_and_the_held_out_ten():
         assert ho.sources[0].held_out == held and ho.sources[0].sha256 == full.sources[0].sha256
 
 
+def test_new_grape_plus_keeps_the_held_out_ten_and_leaves_out_the_close_and_rim_demos():
+    ho, full = get_task("new_grape_plus_trim2_ho10_336"), get_task("new_grape_plus_trim2_336")
+    base = get_task("new_grape_trim2_ho10_336")
+    assert ho.sources[0] == base.sources[0] and ho.sources[1].folder == "new_grape_2"
+    assert (ho.n_episodes, ho.holdout, ho.n_train) == (124, 10, 114)
+    assert ho.sources[1].exclude == (2, 17, 22, 31, 36) and not ho.sources[1].held_out
+    assert (full.n_episodes, full.holdout) == (128, 0) and full.sources[1].exclude == (31,)
+    assert not full.sources[0].held_out and full.sources[0].sha256 == base.sources[0].sha256
+    for task in (ho, full):
+        assert (task.trim_start_rad, task.trim_end_rad) == (base.trim_start_rad, base.trim_end_rad)
+        assert (task.embodiment, task.language) == (base.embodiment, base.language)
+        assert task.sources[1].sha256 == "3570e57c2afbbd3c51e39810e69b67b552158c71f2675003c2ec6457f8e9fe7c"
+
+
 def test_a_task_with_nothing_held_out_trains_on_every_episode(tmp_path, spec, monkeypatch):
     import flowcl.data.piper_tasks as piper_tasks
     from flowcl.deploy.piper_server import training_summary

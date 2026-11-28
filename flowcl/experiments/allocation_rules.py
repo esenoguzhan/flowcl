@@ -259,7 +259,8 @@ def smoke_configs(e99_run: Path, out: Path) -> dict:
 NEUTRAL_NEW_KEYS = {"train.augment_shift_px": 0, "train.augment_color": 0.0, "train.augment_daylight": 0.0,
                     "train.augment_shadow": 0.0, "train.augment_shadow_maps": None,
                     "train.augment_shadow_map_share": 0.0, "train.augment_shadow_cameras": "all",
-                    "train.checkpoint_every": 0, "provenance.identity_reference_checkpoints": {}}
+                    "train.checkpoint_every": 0, "provenance.identity_reference_checkpoints": {},
+                    "train.vision_trainable_blocks": 0, "train.vision_lr_scale": 0.1}
 
 
 def _flatten(d: dict, prefix: str = "") -> dict:

@@ -135,6 +135,25 @@ changes.
       ep 70's plate by the base (B held the grape at the rim without releasing), long stalls with the gripper shut.
     - Three runs are logged under episode 3: PiperStudio resets the scene picker at every server switch. The scenes
       were checked by image (`piper_session_diag.py scenes`).
+  - **Weekend queue `scripts/queue_piper_weekend.sh`, tmux `piper_weekend`, to the Mon 30 Nov 12:30 cutoff** (the arm
+    session is at 13:00; launched Sat 28 Nov about 04:10, the dry run ends it Mon 30 Nov about 00:00; logs
+    `results/piper_queue/weekend/`, runs `results/piper_weekend/`; the status is the last line of `queue.log`):
+    - **Data:** `new_grape_2`, 39 demos recorded Fri 27 Nov 16:02–16:47 at the two layouts that failed (plate by the
+      base; grape next to the plate). Tasks `new_grape_plus_trim2_ho10_336` (114 trained, new_grape's 10 held out,
+      four demos close to held-out scenes and the rim release left out) and `new_grape_plus_trim2_336` (128).
+    - **Runs, B's recipe on the new data:** `plus45`, `plus30`, `plus45_dino4` (the last 4 DINOv2 blocks train at
+      lr × 0.1; a Piper test only, §0 still freezes the encoder), `plus45_shift8`, `plus45_s1`, each with the offline,
+      relight and start checks; then `plus_all` on all 128 with the recipe `piper_choose_final.py`'s rule picks (fixed
+      before any result; written to `final_choice.json`). The Sunday table is `results/piper_weekend/shortlist.md`.
+    - **New in the checks:** release measures in `piper_relight_check.py`. Counted per chunk they marked B's
+      clean-light openings 2–9 ticks early as drops (28, 69, 73) and its late ones as misses (3, 34, both placed on
+      the arm), so an opening within 1 s of the recorded release now counts as on time (28 Nov, before launch;
+      the per-chunk files are kept as `relight_check_v2_per_chunk.json`). Clean light, B, b0 and s3_mix: recall
+      1.00, carry-time opening 0.00; only the relit conditions separate runs, and B's rim hold on 70 is closed-loop
+      and invisible to them.
+      Fixed sampling noise is a server option (`serve_piper.py --fixed-noise`), reported apart from zero-shot runs.
+    - The first launch, Fri evening, never happened: the 17:45 desktop logout killed the session preparing it. The
+      queue now resumes from disk when relaunched and moves a failed training's directory aside before a retry.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
