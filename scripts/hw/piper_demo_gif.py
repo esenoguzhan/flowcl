@@ -44,8 +44,11 @@ def main() -> None:
     ap.add_argument("--cols", type=int, default=3)
     ap.add_argument("--tile", nargs=2, type=int, default=(320, 240))
     ap.add_argument("--hold-s", type=float, default=2.0, help="seconds (playback) on the last frame")
+    ap.add_argument("--end-labels", nargs="+", default=None,
+                    help="per run, shown from the run's last frame on (the outcome, e.g. 'placed')")
     args = ap.parse_args()
     assert len(args.runs) == len(args.labels)
+    assert args.end_labels is None or len(args.end_labels) == len(args.runs)
 
     w, h = args.tile
     runs = [run_frames(r) for r in args.runs]
@@ -68,6 +71,8 @@ def main() -> None:
                 img = cv2.resize(img, (w, h), interpolation=cv2.INTER_AREA)
                 text(img, label, (8, 20))
                 text(img, f"{min(t, frames[-1][0]):4.1f} s", (w - 62, h - 10), 0.5)
+                if args.end_labels and t >= frames[-1][0]:
+                    text(img, args.end_labels[i], (8, h - 10), 0.5)
                 r, c = divmod(i, args.cols)
                 canvas[head + r * h: head + (r + 1) * h, c * w:(c + 1) * w] = img
             if args.title:

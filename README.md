@@ -14,17 +14,19 @@ episodes, this checkpoint succeeds on 90 / 76 / 78 / 74 / 72% of T1–T5. T5 is 
 
 ## On a real robot: AgileX Piper (Stage B, in progress)
 
-![The policy placing a grape on a plate in six scenes it never saw in training](docs/assets/piper_heldout_6of6.gif)
+![The policy placing a grape on a plate in ten scenes it never saw in training, nine of them successfully](docs/assets/piper_heldout_9of10.gif)
 
 <sub>**Single-task proof on hardware.** The same policy architecture (frozen DINOv2-S, 54M trainable
 parameters) trained from scratch on 114 teleoperated demonstrations of *pick up the purple grape and
 put it on the blue plate*: front and wrist cameras, absolute joint targets at 15 Hz. It then ran
-closed-loop on six held-out scenes, each set up from the first frame of a recorded episode whose
+closed-loop on ten held-out scenes, each set up from the first frame of a recorded episode whose
 layout was kept out of training. The robot executes the predicted actions as they are, with no
-smoothing or blending. The policy placed the grape in all six, each on the first try. That is one
-run per scene, so it is not yet a success rate. The clip is a time-lapse of the frames the policy
-received, one every 0.53 s, played at 4x. The black corner is the image mask used in training.
-Record: [docs/runs/2026-11-30_piper_weekend_rollouts.md](docs/runs/2026-11-30_piper_weekend_rollouts.md).</sub>
+smoothing or blending. All ten runs are shown, one per scene, as the proof gate counts them. The
+policy placed the grape in 9 of 10. In scene 8 it carried the grape to the plate but never released
+it before the 60 s limit. The clip is a time-lapse of the frames the policy received, one every
+0.53 s, played at 4x. The black corner is the image mask used in training. Records:
+[the proof gate](docs/runs/2026-11-30_piper_f1_gate.md) and
+[the first six runs](docs/runs/2026-11-30_piper_weekend_rollouts.md).</sub>
 
 ## Main result: forgetting, and what protects against it
 
