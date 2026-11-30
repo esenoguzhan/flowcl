@@ -151,6 +151,21 @@ NEW_GRAPE_2_ALL = PiperSource(
     sha256="3570e57c2afbbd3c51e39810e69b67b552158c71f2675003c2ec6457f8e9fe7c",
     exclude=(31,),
 )
+# The 30 Nov 2026 evening session (18:04-19:29, lamps, dark outside), labelled 'pick up the carrot and put it in the pot':
+# 114 demos (113 kept) on new_grape's white table with its front-camera pose (agilex_piper_table2_336), an orange carrot picked off
+# the table and put in a steel pot. Each checked from the actions: one grasp and one release, start and end at the start
+# pose (episodes 1, 3-6 and 9 start 0.02-0.05 rad from episode 0's), 3-22 ticks at home before the reach and 26-28 at
+# the end, as new_grape. Joint means and spreads are within 0.06 rad of new_grape_2's, the gripper in the same 0-0.1 m.
+# Held out: every 11th demo from 5, fixed before any training (30 Nov), to score unseen scenes offline and on the arm.
+# Episode 83 is left out: its 229 data rows are uniform at 15 fps, but both videos give it 257 frames (the 28 extra are
+# somewhere in its span, so frames and rows cannot be paired); the episodes after it line up again.
+CARROT_POT = PiperSource(
+    folder="carrot_pot",
+    sha256="927e9fdddb4abfa0e5d09d5f465b7f2451beebd7f664a5a28269bfbb3a330879",
+    exclude=(83,),
+    held_out=(5, 16, 27, 38, 49, 60, 71, 82, 93, 104),
+)
+CARROT_POT_LANG = "pick up the carrot and put it in the pot"
 
 
 def _sized_crop(name: str, language: str, sources: tuple[PiperSource, ...], n_episodes: int, size: int,
@@ -346,6 +361,21 @@ TASKS: dict[str, PiperTask] = {
                 ("new_grape_plus_trim2_336", (NEW_GRAPE, NEW_GRAPE_2_ALL), 90 + 38, 0,
                  " Nothing held out; new_grape_2's 31 left out."),
             )
+        ),
+        # The carrot task with new_grape's recipe (both trims, 336 px, the table2 mask), 10 demos held out. Trained alone,
+        # and as the second task after the grape model (configs/curriculum/piper_grape_carrot.yaml).
+        PiperTask(
+            name="carrot_pot_trim2_ho10_336",
+            language=CARROT_POT_LANG,
+            sources=(CARROT_POT,),
+            n_episodes=113,
+            holdout=10,
+            notes="carrot_pot at 336 x 336 on the second table, masked where the operator and the leader arm are. Each "
+                  "demo starts as the reach begins and ends as the arm reaches home. 10 demos held out (every 11th "
+                  "from 5) for unseen scenes; episode 83 left out (its videos hold 28 frames more than its rows).",
+            embodiment="agilex_piper_table2_336",
+            trim_start_rad=TRIM_START_RAD,
+            trim_end_rad=TRIM_END_RAD,
         ),
     )
 }

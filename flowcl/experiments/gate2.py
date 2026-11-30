@@ -259,6 +259,8 @@ class TaskCapture:
     accumulators: dict
     reachability: dict[str, bool]
     reachability_expected: dict[str, bool]
+    # Windows (dataset samples) the forward-only capture visited; the whole dataset, in order.
+    n_windows: int | None = None
 
     def primary_view(self, name: str) -> str:
         """``valid`` only where the probe showed padded positions carry no gradient."""
@@ -314,10 +316,12 @@ def capture_task_grams(
     loader = build_dataloader(
         dataset, batch_size=cfg.batch_size, num_workers=cfg.num_workers, shuffle=False
     )
+    n_windows = 0
     with capture:
         for batch in loader:
             batch = move_batch(batch, device)
             size = batch["actions"].shape[0]
+            n_windows += int(size)
             s = policy.s_sampler.sample(size, device, generator=generator)
             noise = draw_with_generator(
                 tuple(batch["actions"].shape),
@@ -328,7 +332,7 @@ def capture_task_grams(
             )
             capture.forward_policy(policy, batch, s, noise)
 
-    result = TaskCapture(capture.accumulators, reachability, expected)
+    result = TaskCapture(capture.accumulators, reachability, expected, n_windows=n_windows)
 
     # 3. Sample-count check on the view each basis will actually use.
     too_few = []

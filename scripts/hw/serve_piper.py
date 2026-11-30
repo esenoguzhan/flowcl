@@ -34,14 +34,23 @@ from flowcl.deploy.piper_server import (  # noqa: E402
 from flowcl.utils.libero_paths import repo_root  # noqa: E402
 
 
-def trained_n_demos(checkpoint: Path) -> int | None:
-    """``data.n_demos`` of the run that wrote the checkpoint, or None without a config."""
+def trained_n_demos(checkpoint: Path, task_key: str | None = None) -> int | None:
+    """Training demos of ``task_key`` (default: the checkpoint's own task) in the run that wrote the
+    checkpoint: ``data.n_demos`` of a single-task run, the stage's ``n_demos`` of a continual run, or
+    None without a config (the registry's ``n_train`` is then used)."""
+    import torch
     from omegaconf import OmegaConf
 
     config = checkpoint.resolve().parent.parent / "config.yaml"
     if not config.is_file():
         return None
-    return OmegaConf.load(config).data.get("n_demos")
+    conf = OmegaConf.to_container(OmegaConf.load(config), resolve=True)
+    if "curriculum" in conf:
+        if task_key is None:
+            task_key = torch.load(checkpoint, map_location="cpu", weights_only=False).get("task_key")
+        stages = [t for t in conf["curriculum"]["tasks"] if t["task_key"] == task_key]
+        return stages[0]["n_demos"] if stages else None
+    return (conf.get("data") or {}).get("n_demos")
 
 
 def main() -> None:
@@ -57,22 +66,31 @@ def main() -> None:
     parser.add_argument("--log-dir", type=Path, default=None)
     parser.add_argument("--video-crf", type=video_crf_arg, default=VIDEO_CRF,
                         help="Pass frames through the recorder's video at this crf, as training saw them, or 'none'.")
+    parser.add_argument("--task", default=None,
+                        help="Serve this registry task's instruction (with its start pose, envelope and held-out "
+                             "list) instead of the checkpoint's own: Task 1 of a continual run, whose final stage "
+                             "is another task. Its embodiment must be the checkpoint's.")
     parser.add_argument("--fixed-noise", type=int, default=None, metavar="SEED",
                         help="Sample every request with this one noise seed, ignoring the request's (a variant, "
                              "reported apart from zero-shot runs; default: per-request noise).")
     args = parser.parse_args()
 
-    n_demos = args.n_demos if args.n_demos is not None else trained_n_demos(args.checkpoint)
+    task_key = None if args.task is None else f"piper/{args.task}"
+    n_demos = args.n_demos if args.n_demos is not None else trained_n_demos(args.checkpoint, task_key)
     run = args.checkpoint.resolve().parent.parent.name
     fixed = "" if args.fixed_noise is None else f"__fixednoise{args.fixed_noise}"
-    log_dir = args.log_dir or repo_root() / "results" / "piper_serve" / f"{run}__{args.checkpoint.stem}{fixed}"
+    served = "" if args.task is None else f"__task_{args.task}"
+    log_dir = args.log_dir or repo_root() / "results" / "piper_serve" / f"{run}__{args.checkpoint.stem}{served}{fixed}"
     service = PiperPolicyService(args.checkpoint, device=args.device, n_demos=n_demos, seed=args.seed,
                                  log_path=log_dir / "requests.jsonl", video_crf=args.video_crf,
-                                 fixed_noise_seed=args.fixed_noise)
+                                 fixed_noise_seed=args.fixed_noise, task=args.task)
     meta = service.metadata()
     print(f"[serve_piper] {meta['checkpoint']} (sha256 {meta['checkpoint_sha256'][:16]}…), "
           f"run {meta['run_id']}, {meta['n_demos_trained']} training demos", flush=True)
     print(f"[serve_piper] instruction: {meta['instruction']!r}", flush=True)
+    if meta["task_override"]:
+        print(f"[serve_piper] TASK OVERRIDE: serving {meta['task_override']['served_task']} from a checkpoint of "
+              f"{meta['task_override']['checkpoint_task']}", flush=True)
     print(f"[serve_piper] start pose {meta['start_pose']}; held out "
           f"{[(h['dataset'], h['episode_index']) for h in meta['held_out']]}", flush=True)
     print(f"[serve_piper] logging to {log_dir / 'requests.jsonl'}", flush=True)

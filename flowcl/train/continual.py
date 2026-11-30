@@ -459,7 +459,8 @@ def warm_runner_text_cache(policy, curriculum: Curriculum, dataset_dir, device, 
              *(r for r in curriculum.eval_refs if r.task_key not in first)]
     state = {}
     for ref in order:
-        text = read_task_metadata(ref.demo_path(dataset_dir)).language
+        # A Piper cache is not a LIBERO demo file: its instruction is the registry task's (verified with the cache).
+        text = ref.language if ref.suite == "piper" else read_task_metadata(ref.demo_path(dataset_dir)).language
         task_amp = bool(amp and ref.task_key in first and device_type == "cuda")
         with torch.no_grad(), torch.autocast(device_type=device_type, enabled=task_amp):
             policy.text_encoder([text])
@@ -661,6 +662,141 @@ def t1_pairing_check(
     }
 
 
+@dataclass
+class InitCheckpoint:
+    """A single-task checkpoint adopted as stage 0 (see :func:`load_init_checkpoint`)."""
+
+    path: Path
+    sha256: str
+    loaded: object  # flowcl.train.checkpoint.LoadedCheckpoint
+
+    def record(self) -> dict:
+        payload = self.loaded.payload
+        return {"path": str(self.path), "sha256": self.sha256, "run_id": payload.get("run_id"),
+                "task_key": payload.get("task_key"), "stats_fingerprint": self.loaded.stats.fingerprint()}
+
+
+def load_init_checkpoint(path: Path, curriculum: Curriculum, spec: EmbodimentSpec, raw_policy_cfg: dict,
+                         device: str = "cpu") -> InitCheckpoint:
+    """Load a trained single-task checkpoint (e.g. a gate0 ``final.pt``) to stand in for stage 0.
+
+    Refuses (``ValueError``, every problem listed) unless its task is the curriculum's first, stage 0
+    trains one task, its policy config equals this run's and its embodiment equals ``spec``. Its stats
+    are checked against :func:`fit_stats` on stage 0 by the runner, before any run directory exists.
+    """
+    from flowcl.train.checkpoint import load_checkpoint
+
+    path = Path(path)
+    loaded = load_checkpoint(path, device=device)
+    payload = loaded.payload
+    first = curriculum.stages[0]
+    problems: dict = {}
+    if len(curriculum.stages) < 2:
+        problems["curriculum"] = "an adopted stage 0 needs at least one stage to train after it"
+    if first.is_joint:
+        problems["stage0"] = "stage 0 is a joint stage; only a single-task stage can be adopted"
+    if payload.get("task_key") != first.task_key:
+        problems["task_key"] = (payload.get("task_key"), first.task_key)
+    if dict(payload["policy_config"]) != dict(raw_policy_cfg):
+        problems["policy_config"] = "the checkpoint's policy config differs from this run's"
+    if loaded.spec.to_dict() != spec.to_dict():
+        problems["embodiment"] = (loaded.spec.name, spec.name)
+    if problems:
+        raise ValueError(f"cannot adopt {path} as stage 0: {problems}")
+    return InitCheckpoint(path=path, sha256=file_sha256(path), loaded=loaded)
+
+
+def adopt_stage0(run: RunHandle, init: InitCheckpoint, curriculum: Curriculum, spec: EmbodimentSpec,
+                 stats: NormalizationStats, policy, method, method_name: str, label: str, run_id: str,
+                 seed_ns: str, raw_policy_cfg: dict, train_cfg: TrainConfig, dataset_dir: Path | None,
+                 probe_every: int | None, probes: list) -> tuple[dict, dict]:
+    """Stage 0 without an optimiser step: the adopted checkpoint's weights, then the method's task-0
+    hooks on stage 0's training demos (GPM: the memory capture; seq_ft: nothing), its artifacts,
+    ``checkpoints/stage0.pt`` (bitwise the adopted weights, checked), an empty ``eval/stage0.json``
+    and the stage record, so the run is resumable at stage 1 like any other.
+
+    Returns ``(stage record, identity check)``; extends ``probes`` with stage 0's probe batches.
+    """
+    from flowcl.methods.base import TaskContext
+
+    stage = curriculum.stages[0]
+    assert_frozen(stats, embodiment=spec.name, first_task_id=curriculum.first_task_key,
+                  expected_fingerprint=stats.fingerprint())
+    print(f"\n[flowcl] === {run_id} stage 0 (adopted, not trained): {stage.task_key} from {init.path} ===",
+          flush=True)
+    dataset = build_dataset(list(stage.train_refs), spec, stats, n_demos=stage.n_demos, dataset_dir=dataset_dir)
+    context = TaskContext(task_key=stage.task_key, dataset=dataset, device=train_cfg.device,
+                          seed_namespace_run_id=seed_ns, method_run_id=run_id, batch_size=int(train_cfg.batch_size))
+    window = PeakWindow(train_cfg.device).start()
+    started = time.perf_counter()
+    method.on_task_start(policy, 0, context=context)
+    method.on_task_end(policy, 0, context=context)
+    hooks_s = time.perf_counter() - started
+    peak = window.stop()
+    windows = getattr(method, "capture_windows", {}).get(0)
+    print(f"[flowcl] stage 0 hooks {hooks_s:.1f} s over {len(dataset)} windows"
+          + (f" (memory capture visited {windows})" if windows is not None else ""), flush=True)
+
+    artifact_paths = method.save_artifacts(run.subdir("method"), 0, context=context)
+    method_artifacts = [{"path": str(Path(p).relative_to(run.path)), "sha256": file_sha256(p)}
+                        for p in artifact_paths]
+    checkpoint = save_checkpoint(
+        run.subdir("checkpoints") / "stage0.pt", policy=policy, policy_config=raw_policy_cfg, spec=spec,
+        stats=stats, run_id=run_id, stage=0, task_key=stage.task_key,
+        extra={"method": label, "method_registry_name": method_name, "method_run_id": run_id,
+               "seed_namespace_run_id": seed_ns, "curriculum": curriculum.name,
+               "method_state": method.state_dict(), "method_artifacts": method_artifacts,
+               "final_loss": None, "init_checkpoint": init.record()},
+    )
+    identity = stage_identity_check(checkpoint, None, 0, reference_checkpoint=init.path)
+    atomic_write_text(run.artifact("identity_stage0.json"), json.dumps(identity, indent=2) + "\n")
+    print(f"[flowcl] identity vs {init.path}: {identity['n_different']} of {identity['n_tensors']} tensors differ",
+          flush=True)
+    if not identity["passed"]:
+        raise RuntimeError(f"the adopted stage 0 is not the init checkpoint's weights: {identity['n_different']} "
+                           f"tensors differ (missing {len(identity['missing'])}, extra {len(identity['extra'])})")
+
+    probe_repeat = None
+    if probe_every:
+        from flowcl.train.probe_loss import make_probe_batch, probe_losses
+
+        new = [make_probe_batch(dataset, ref.task_key, seed_ns, policy, int(train_cfg.batch_size))
+               for ref in stage.train_refs]
+        probes.extend(new)
+        # The same fixed batch on the same weights twice: the probe's baseline must reproduce.
+        probe_repeat = [probe_losses(policy, new, train_cfg.device, train_cfg.amp) for _ in range(2)]
+        print(f"[flowcl] stage 0 probe loss (twice, unchanged weights): {probe_repeat}", flush=True)
+
+    evaluation = EvaluationReport(run_id=seed_ns, stage=0)
+    evaluation.method_run_id = run_id
+    evaluation.seed_namespace_run_id = seed_ns
+    evaluation.save(run.subdir("eval") / "stage0.json")
+    record = {
+        "stage": 0,
+        "task_key": stage.task_key,
+        "n_demos": stage.n_demos,
+        "dataset_size": len(dataset),
+        "final_loss": None,
+        "mean_last_50_loss": None,
+        "steps": 0,
+        "train_wall_clock_s": 0.0,
+        "trainable_params": None,
+        "train_config": None,
+        "checkpoint": str(checkpoint),
+        "method_artifacts": method_artifacts,
+        "evaluation": evaluation.as_dict(),
+        "init_checkpoint": init.record(),
+        "adoption": {"hooks_wall_clock_s": hooks_s, "capture_windows": windows,
+                     "probe_repeat": probe_repeat},
+        "peak_gpu": {"train_allocated_bytes": peak[0], "train_reserved_bytes": peak[1],
+                     "eval_allocated_bytes": None, "eval_reserved_bytes": None},
+        "imported_from": str(init.path),
+    }
+    write_stage_record(run, record)
+    del dataset
+    return record, identity
+
+
 def run_continual(
     curriculum: Curriculum,
     method_name: str,
@@ -689,6 +825,7 @@ def run_continual(
     eval_unseen: bool = True,
     probe_every: int | None = None,
     check_resume_only: bool = False,
+    init_checkpoint: Path | None = None,
 ) -> ContinualResult | dict:
     """Train one policy through ``curriculum`` under ``method_name``.
 
@@ -725,6 +862,12 @@ def run_continual(
         check_resume_only: With ``resume_run``: run every resume check under this exact
             recipe (the source loaded on CPU), create nothing, and return the resume record
             (namespace and its origin included) as a dict.
+        init_checkpoint: A trained single-task checkpoint of stage 0's task (e.g. a gate0
+            ``final.pt``) that stands in for stage 0 instead of training it
+            (:func:`load_init_checkpoint`, :func:`adopt_stage0`): its weights and its stats,
+            which must equal :func:`fit_stats` on stage 0, then the method's task-0 hooks
+            (GPM's memory). Training starts at stage 1. Without evaluation only, and not with
+            ``resume_run`` or ``t1_reference_run``.
 
     Every completed stage also writes ``train/stage{K}_record.json`` (its result.json record,
     after its checkpoint and evaluation), and a resumed run writes one for each imported stage,
@@ -750,6 +893,13 @@ def run_continual(
     if not eval_unseen and single_task_baseline:
         raise ValueError("FWT needs every task evaluated before it is trained (R[j-1][j]); seen-only "
                          "evaluation (eval_unseen=False) cannot compute it, so --single-task-baseline is refused")
+
+    if init_checkpoint is not None:
+        clash = [name for name, given in (("resume_run", resume_run is not None),
+                                          ("t1_reference_run", t1_reference_run is not None),
+                                          ("evaluate", evaluate), ("check_resume_only", check_resume_only)) if given]
+        if clash:
+            raise ValueError(f"init_checkpoint adopts stage 0 untrained; it cannot go with {clash}")
 
     if require_clean_tree and not check_resume_only:  # a check creates nothing
         sha = git_sha()
@@ -786,6 +936,18 @@ def run_continual(
     elif check_resume_only:
         raise ValueError("check_resume_only needs resume_run")
 
+    init = None
+    init_stats = None
+    if init_checkpoint is not None:  # verified before any run directory exists
+        init = load_init_checkpoint(init_checkpoint, curriculum, spec, raw_policy_cfg, device=train_cfg.device)
+        curriculum.assert_consistent(dataset_dir)
+        first = curriculum.stages[0]
+        init_stats = fit_stats(first.ref, spec, n_demos=first.n_demos, dataset_dir=dataset_dir)
+        if init_stats.fingerprint() != init.loaded.stats.fingerprint():
+            raise ValueError(
+                f"cannot adopt {init_checkpoint} as stage 0: its stats ({init.loaded.stats.fingerprint()}) are not "
+                f"fit_stats on {first.task_key} with {first.n_demos} demos ({init_stats.fingerprint()})")
+
     run = create_run(
         run_id=run_id,
         cfg={
@@ -807,7 +969,7 @@ def run_continual(
                     str(k): str(v) for k, v in (identity_reference_checkpoints or {}).items()
                 },
                 "resume": source.record() if source else None,
-            },
+            } | ({"init_checkpoint": init.record()} if init else {}),
             "curriculum": {
                 "name": curriculum.name,
                 "tasks": [s.record() for s in curriculum.stages],
@@ -830,7 +992,9 @@ def run_continual(
     curriculum.assert_consistent(dataset_dir)
     torch.manual_seed(seed)
 
-    if source is None:
+    if init_stats is not None:
+        stats = init_stats  # equal to the adopted checkpoint's, checked above
+    elif source is None:
         # §3.3: fit once on task 1, then freeze for the whole curriculum.
         first = curriculum.stages[0]
         stats = fit_stats(
@@ -847,7 +1011,9 @@ def run_continual(
     )
 
     resume_record = None
-    if source is None:
+    if init is not None:
+        policy = init.loaded.policy
+    elif source is None:
         policy = build_policy(raw_policy_cfg, spec, pretrained=pretrained)
     else:
         policy = source.loaded.policy
@@ -911,7 +1077,13 @@ def run_continual(
             write_stage_record(run, record)
         result.imported_stages = source.stage_dicts
 
-    first_stage = source.start_stage if source is not None else 0
+    if init is not None:
+        adopted, identity = adopt_stage0(run, init, curriculum, spec, stats, policy, method, method_name, label,
+                                         run_id, seed_ns, raw_policy_cfg, train_cfg, dataset_dir, probe_every, probes)
+        result.imported_stages = [adopted]
+        result.identity_checks["0"] = identity
+
+    first_stage = source.start_stage if source is not None else (1 if init is not None else 0)
     total_started = time.perf_counter()
     for stage_idx, stage in enumerate(curriculum.stages):
         if stage_idx < first_stage:

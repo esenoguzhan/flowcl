@@ -271,6 +271,8 @@ class GPM(BaseMethod):
         self._memory_spectra: dict[str, torch.Tensor] = {}
         self.memory_history: dict[int, dict[str, dict]] = {}
         self.memory_extended: dict[int, bool] = {}
+        # Per task: dataset windows the memory capture visited (TaskCapture.n_windows).
+        self.capture_windows: dict[int, int | None] = {}
 
         self._layers: list[_ProjectedLayer] = []
         self._active = False
@@ -368,6 +370,7 @@ class GPM(BaseMethod):
             probe_seed=derive_seed(ns, f"gpm_memory_probe::{context.task_key}", task_idx),
             capture_seed=derive_seed(ns, f"gpm_memory::{context.task_key}", task_idx),
         )
+        self.capture_windows[task_idx] = getattr(capture, "n_windows", None)
         if self.allocation_rule is not None and task_idx >= 1:
             self._extend_allocated(policy, task_idx, capture, cfg, ns)
             return
@@ -694,6 +697,7 @@ class GPM(BaseMethod):
             "task_key": context.task_key,
             "memory_extended": self.memory_extended.get(task_idx),
             "memory": self.memory_history.get(task_idx),
+            "capture_windows": self.capture_windows.get(task_idx),
             **_json_logs(self.task_logs.get(task_idx, {})),
         }
         if self.allocation_rule is not None:

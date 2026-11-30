@@ -185,13 +185,18 @@ class PiperPolicyService:
         log_path: Path | None = None,
         video_crf: int | None = None,
         fixed_noise_seed: int | None = None,
+        task: str | None = None,
     ) -> None:
         self.checkpoint = Path(checkpoint)
         self.video_crf = video_crf      # frames go through the recorder's video first; None: as sent
         self.device = torch.device(device)
         loaded = load_checkpoint(self.checkpoint, device=self.device)
         self.policy, self.spec, self.stats, self.payload = loaded.policy, loaded.spec, loaded.stats, loaded.payload
-        self.task = task_of(loaded.task_key)
+        own = task_of(loaded.task_key)
+        # ``task``: serve another registry task's instruction (and start pose, envelope, held-out list) from
+        # this checkpoint, e.g. Task 1 of a continual run whose final stage is Task 2. Never an action change.
+        self.task = own if task is None else get_task(task)
+        self.task_override = None if task is None else {"checkpoint_task": own.name, "served_task": self.task.name}
         if self.spec.name != self.task.embodiment:
             raise ValueError(f"{checkpoint} is a {self.spec.name!r} checkpoint, but task "
                              f"{self.task.name} is trained as {self.task.embodiment}")
@@ -233,6 +238,7 @@ class PiperPolicyService:
             "run_id": self.payload.get("run_id"),
             "task_key": self.payload.get("task_key"),
             "instruction": self.task.language,
+            "task_override": self.task_override,
             "cameras": {c: CAMERA_KEYS[c] for c in self.spec.cameras},
             "frame_hw": list(RECORDED_HW),
             "image_masks": self.spec.to_dict()["observation"].get("image_masks", {}),

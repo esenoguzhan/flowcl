@@ -1,0 +1,22 @@
+# Piper, two tasks on the second table (30 Nov 2026): the grape task, then the carrot task.
+#
+# Stage 0 is the grape model that passed the F1 proof gate (plus45_shift8, held-out variant), adopted
+# untrained with --init-stage0-checkpoint: its weights and frozen stats, then the method's task-0 hooks
+# (GPM: the memory on grape's 114 training demos). Stage 1 trains carrot on its 103 training demos. Both
+# tasks keep 10 demos held out, never trained on: new_grape's 10 scenes of the F1 gate, and carrot's every
+# 11th from 5. No simulator: run with --no-eval, judged by the offline checks and on the arm.
+name: piper_grape_carrot
+
+description: >
+  Two pick-and-place tasks from the same home pose on the same table, different objects and
+  destinations: a purple grape onto a blue plate, then a carrot into a steel pot.
+
+expectation: >
+  Plain fine-tuning should overwrite grape; GPM should keep it while learning carrot in the free
+  subspace, at some cost to carrot against a carrot-only policy.
+
+tasks:
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+  - task_key: piper/carrot_pot_trim2_ho10_336
+    n_demos: 103

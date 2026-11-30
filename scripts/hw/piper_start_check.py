@@ -60,8 +60,8 @@ def at_home(run: Path, max_obs: int) -> list[dict]:
     return out
 
 
-def check(checkpoint: Path, rollouts: Path, seeds: int, max_obs: int, device: str) -> dict:
-    svc = PiperPolicyService(checkpoint, device=device, video_crf=VIDEO_CRF)
+def check(checkpoint: Path, rollouts: Path, seeds: int, max_obs: int, device: str, task: str | None = None) -> dict:
+    svc = PiperPolicyService(checkpoint, device=device, video_crf=VIDEO_CRF, task=task)
     runs = {}
     for run in sorted(rollouts.glob("*_rollout")):
         obs = at_home(run, max_obs)
@@ -106,7 +106,9 @@ def check(checkpoint: Path, rollouts: Path, seeds: int, max_obs: int, device: st
             out[f"departed_{limit:g}s"] = float(np.mean(shares)) if shares else None
             out[f"rollouts_{limit:g}s"] = len(shares)
         summary[g] = out
-    return {"checkpoint": str(checkpoint), "rollouts_dir": str(rollouts), "seeds": seeds, "max_obs": max_obs,
+    return {"checkpoint": str(checkpoint), "task": svc.task.name, "instruction": svc.task.language,
+            "task_override": svc.task_override, "start_pose": svc.summary["start_pose"],
+            "rollouts_dir": str(rollouts), "seeds": seeds, "max_obs": max_obs,
             "move_rad": MOVE_RAD, "groups": [list(g) for g in GROUPS], "summary": summary, "runs": runs}
 
 
@@ -118,8 +120,12 @@ def main() -> None:
     p.add_argument("--max-obs", type=int, default=20)
     p.add_argument("--device", default="cuda")
     p.add_argument("--out", type=Path, default=None, help="default: start_check.json in the run directory")
+    p.add_argument("--task", default=None,
+                   help="Serve this registry task's instruction instead of the checkpoint's own (serve_piper --task).")
     args = p.parse_args()
-    report = check(args.checkpoint, args.rollouts, args.seeds, args.max_obs, args.device)
+    report = check(args.checkpoint, args.rollouts, args.seeds, args.max_obs, args.device, task=args.task)
+    print(f"[start_check] task {report['task']}, instruction {report['instruction']!r}"
+          + (f", override {report['task_override']}" if report["task_override"] else ""), flush=True)
     for g, s in report["summary"].items():
         print(f"[start_check] {g:10s} {s['rollouts']:2d} rollouts: departed within 2 s {s['departed_2s']} "
               f"(of {s['rollouts_2s']}), within 6 s {s['departed_6s']} (of {s['rollouts_6s']}), refused "

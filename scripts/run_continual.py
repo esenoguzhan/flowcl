@@ -158,6 +158,29 @@ def main() -> None:
     )
     parser.add_argument("--start-stage", type=int, default=0)
     parser.add_argument(
+        "--init-stage0-checkpoint",
+        type=Path,
+        default=None,
+        help="A trained single-task checkpoint of stage 0's task (e.g. a gate0 final.pt) that stands in for "
+             "stage 0 instead of training it: its weights and stats, then the method's task-0 hooks (GPM's "
+             "memory). Training starts at stage 1. Needs --no-eval and --no-t1-check.",
+    )
+    # Image augmentation, as scripts/gate0.py (flowcl.data.augment; 0 = off, every registered LIBERO run).
+    parser.add_argument("--augment-shift-px", type=int, default=0,
+                        help="Random image shifts of up to this many pixels while training (0 = off).")
+    parser.add_argument("--augment-color", type=float, default=0.0,
+                        help="Brightness/contrast/saturation jitter in [1-c, 1+c] while training (0 = off).")
+    parser.add_argument("--augment-daylight", type=float, default=0.0,
+                        help="Daylight relighting of this strength while training (0 = off).")
+    parser.add_argument("--augment-shadow", type=float, default=0.0,
+                        help="Probability per image of a shadow (flowcl.data.augment.shadow; 0 = off).")
+    parser.add_argument("--augment-shadow-maps", default=None,
+                        help="Ratio-map bank (.npz, scripts/hw/piper_shadow_maps.py) for the front camera.")
+    parser.add_argument("--augment-shadow-map-share", type=float, default=0.0,
+                        help="Share of the front camera's shadows drawn from the map bank.")
+    parser.add_argument("--augment-shadow-cameras", default="all",
+                        help="'all' or comma-separated cameras that get shadows.")
+    parser.add_argument(
         "--resume-sha256",
         default=None,
         help="Expected SHA-256 of the resume checkpoint (recorded either way).",
@@ -174,6 +197,8 @@ def main() -> None:
         parser.error("--resume-run and --start-stage K (K >= 1) go together")
     if args.check_resume_only and args.resume_run is None:
         parser.error("--check-resume-only needs --resume-run")
+    if args.init_stage0_checkpoint is not None and not (args.no_eval and args.no_t1_check):
+        parser.error("--init-stage0-checkpoint needs --no-eval and --no-t1-check (stage 0 is adopted, not trained)")
 
     spec = load_embodiment_spec(args.embodiment)
     curriculum = load_curriculum(args.curriculum)
@@ -195,6 +220,13 @@ def main() -> None:
         num_workers=args.num_workers,
         device=args.device,
         amp=args.amp,
+        augment_shift_px=args.augment_shift_px,
+        augment_color=args.augment_color,
+        augment_daylight=args.augment_daylight,
+        augment_shadow=args.augment_shadow,
+        augment_shadow_maps=(str(Path(args.augment_shadow_maps).resolve()) if args.augment_shadow_maps else None),
+        augment_shadow_map_share=args.augment_shadow_map_share,
+        augment_shadow_cameras=args.augment_shadow_cameras,
     )
 
     if args.joint_reference:
@@ -259,6 +291,7 @@ def main() -> None:
         eval_unseen=not args.no_eval_unseen,
         probe_every=args.probe_every,
         check_resume_only=args.check_resume_only,
+        init_checkpoint=args.init_stage0_checkpoint,
     )
     if args.check_resume_only:
         import json

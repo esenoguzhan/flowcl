@@ -378,3 +378,34 @@ def test_a_cropped_cache_loads_only_under_its_embodiment(tmp_path, spec):
         list(iter_cache_episodes(tmp_path / "cropped.h5", spec))
     with pytest.raises(ValueError, match="masks"):
         list(iter_cache_episodes(tmp_path / "masked.h5", cropped))
+
+
+def test_carrot_pot_holds_out_every_11th_and_leaves_out_episode_83():
+    carrot, grape = get_task("carrot_pot_trim2_ho10_336"), get_task("new_grape_plus_trim2_ho10_336")
+    source = carrot.sources[0]
+    assert source.folder == "carrot_pot" and source.exclude == (83,)
+    assert source.held_out == tuple(range(5, 114, 11)) == (5, 16, 27, 38, 49, 60, 71, 82, 93, 104)
+    assert source.sha256 == "927e9fdddb4abfa0e5d09d5f465b7f2451beebd7f664a5a28269bfbb3a330879"
+    assert (carrot.n_episodes, carrot.holdout, carrot.n_train) == (113, 10, 103)
+    assert carrot.language == "pick up the carrot and put it in the pot"
+    assert (carrot.embodiment, carrot.trim_start_rad, carrot.trim_end_rad) == (
+        grape.embodiment, grape.trim_start_rad, grape.trim_end_rad)
+
+
+def test_an_excluded_episode_may_have_a_video_span_that_does_not_hold_its_rows(tmp_path):
+    from flowcl.data.piper_adapter import video_spans
+
+    key = f"videos/{CAMERA_KEYS['front']}"
+    info = {"video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4"}
+
+    def meta(e, length, first, n_video):
+        return {"episode_index": e, "length": length, f"{key}/chunk_index": 0, f"{key}/file_index": 0,
+                f"{key}/from_timestamp": first / 15, f"{key}/to_timestamp": (first + n_video) / 15}
+
+    episodes = [meta(0, 4, 0, 4), meta(1, 3, 4, 5), meta(2, 2, 9, 2)]  # episode 1: 3 rows, 5 video frames
+    with pytest.raises(ValueError, match="episode 1: video span"):
+        video_spans(episodes, "front", tmp_path, info)
+    spans = video_spans(episodes, "front", tmp_path, info, skip=frozenset({1}))
+    assert list(spans.values()) == [[(0, 0, 4), (1, 4, 5), (2, 9, 2)]]
+    with pytest.raises(ValueError, match="episode 1: video span"):  # skipping another episode does not help
+        video_spans(episodes, "front", tmp_path, info, skip=frozenset({2}))

@@ -170,8 +170,14 @@ def episode_rows(frames: dict, meta: dict, source: Path) -> slice:
     return rows
 
 
-def video_spans(episodes: list[dict], camera: str, source: Path, info: dict) -> dict[Path, list[tuple[int, int, int]]]:
-    """``video file -> [(episode_index, first frame, n frames)]``, contiguous from frame 0."""
+def video_spans(episodes: list[dict], camera: str, source: Path, info: dict,
+                skip: tuple[int, ...] | frozenset = ()) -> dict[Path, list[tuple[int, int, int]]]:
+    """``video file -> [(episode_index, first frame, n frames)]``, contiguous from frame 0.
+
+    An episode in ``skip`` (a registry exclusion, never read) whose video span does not hold its
+    rows keeps the span's own frame count, so the episodes after it still line up; any other
+    such episode is an error. (carrot_pot episode 83, 30 Nov 2026: 229 rows, 257 video frames.)
+    """
     key = f"videos/{CAMERA_KEYS[camera]}"
     spans: dict[Path, list[tuple[int, int, int]]] = {}
     for meta in episodes:
@@ -183,12 +189,17 @@ def video_spans(episodes: list[dict], camera: str, source: Path, info: dict) -> 
         first_f = meta[f"{key}/from_timestamp"] * SOURCE_FPS
         last_f = meta[f"{key}/to_timestamp"] * SOURCE_FPS
         first = int(round(first_f))
-        if abs(first_f - first) > 1e-3 or abs(last_f - first_f - meta["length"]) > 1e-3:
-            raise ValueError(
-                f"{path} episode {meta['episode_index']}: video span {first_f:.4f}..{last_f:.4f} "
-                f"frames does not hold its {meta['length']} rows"
-            )
-        spans.setdefault(path, []).append((meta["episode_index"], first, meta["length"]))
+        n = meta["length"]
+        if abs(first_f - first) > 1e-3 or abs(last_f - first_f - n) > 1e-3:
+            n_video = int(round(last_f - first_f))
+            if (meta["episode_index"] not in skip or abs(first_f - first) > 1e-3
+                    or abs(last_f - first_f - n_video) > 1e-3):
+                raise ValueError(
+                    f"{path} episode {meta['episode_index']}: video span {first_f:.4f}..{last_f:.4f} "
+                    f"frames does not hold its {meta['length']} rows"
+                )
+            n = n_video
+        spans.setdefault(path, []).append((meta["episode_index"], first, n))
     for path, items in spans.items():
         expected = 0
         for e, first, n in sorted(items, key=lambda s: s[1]):
@@ -233,10 +244,11 @@ def read_source(source: Path, spec: EmbodimentSpec, exclude: tuple[int, ...] = (
     rows = {m["episode_index"]: episode_rows(frames, m, source) for m in episodes}
     images: dict[int, dict[str, np.ndarray]] = {m["episode_index"]: {} for m in episodes}
     for camera in spec.cameras:
-        for path, items in video_spans(episodes, camera, source, info).items():
+        for path, items in video_spans(episodes, camera, source, info, skip=frozenset(exclude)).items():
             decoded = decode_video(path, camera, spec, sum(n for _, _, n in items))
             for e, first, n in items:
-                images[e][camera] = decoded[first:first + n]
+                if e not in exclude:
+                    images[e][camera] = decoded[first:first + n]
     for meta in episodes:
         e = meta["episode_index"]
         if e in exclude:

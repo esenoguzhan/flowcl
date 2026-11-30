@@ -63,13 +63,20 @@ def read_column(folder: str, key: str) -> tuple[np.ndarray, np.ndarray]:
     return values, np.asarray(table.column("episode_index").to_pylist())
 
 
-def full_frames(folder: str, camera: str, wanted: dict[int, list[int]]) -> dict[tuple[int, int], np.ndarray]:
-    """Recorded RGB frames ``(episode, tick) -> (480, 640, 3)``, decoded sequentially."""
+def excluded(task, folder: str) -> frozenset:
+    """The raw episodes the task leaves out of ``folder``."""
+    return frozenset(e for src in task.sources if src.folder == folder for e in src.exclude)
+
+
+def full_frames(folder: str, camera: str, wanted: dict[int, list[int]],
+                skip: frozenset = frozenset()) -> dict[tuple[int, int], np.ndarray]:
+    """Recorded RGB frames ``(episode, tick) -> (480, 640, 3)``, decoded sequentially; ``skip``: the
+    folder's excluded episodes (see :func:`flowcl.data.piper_adapter.video_spans`)."""
     import cv2
 
     source = raw_root() / folder
     info = read_info(source)
-    spans = video_spans(read_episode_table(source), camera, source, info)
+    spans = video_spans(read_episode_table(source), camera, source, info, skip=skip)
     out = {}
     for path, items in spans.items():
         targets = {first + t: (e, t) for e, first, n in items for t in wanted.get(e, []) if t < n}
@@ -151,8 +158,8 @@ def review(task, spec, seed: int) -> None:
     tiles = []
     for folder, episodes in by_folder.items():
         wanted = {e: sorted(picks[folder][e]) for e in episodes}
-        fronts = full_frames(folder, "front", wanted)
-        wrists = full_frames(folder, "wrist", wanted)
+        fronts = full_frames(folder, "front", wanted, excluded(task, folder))
+        wrists = full_frames(folder, "wrist", wanted, excluded(task, folder))
         for e in episodes:
             for t in wanted[e]:
                 label = f"{folder} ep{e} t{t} {reasons.get((folder, e, t), '')}"
@@ -200,7 +207,7 @@ def photos(task) -> None:
     for i in range(task.n_train, task.n_episodes):
         folder, e = order[i]
         for cam in ("front", "wrist"):
-            frame = full_frames(folder, cam, {e: [0]})[(e, 0)]
+            frame = full_frames(folder, cam, {e: [0]}, excluded(task, folder))[(e, 0)]
             cv2.imwrite(str(out / f"ep{i:03d}_{folder}_{e}_{cam}.png"), frame[:, :, ::-1])
     print(f"[prepare_piper] initial-condition photos in {out}", flush=True)
 

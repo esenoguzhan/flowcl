@@ -315,3 +315,89 @@ def test_fixed_noise_ignores_the_request_seed_and_says_so(world):
     assert a == b == c
     assert world.service.infer(good_request(world, seed=1))["actions"] != world.service.infer(
         good_request(world, seed=2))["actions"]
+
+
+# ---- serving another task's instruction (--task; the grape -> carrot GPM run, 30 Nov 2026) ----------------
+
+
+def toy2_service(world, mp, **kw):
+    """The world's checkpoint (trained task ``toy``) served as task ``toy2``: the same recordings and
+    embodiment, another instruction."""
+    import dataclasses
+
+    toy2 = dataclasses.replace(world.task, name="toy2", language="put the other toy away")
+    mp.setitem(piper_tasks.TASKS, world.task.name, world.task)
+    mp.setitem(piper_tasks.TASKS, "toy2", toy2)
+    cache = world.root / "piper" / "cache" / "toy2.h5"
+    if not cache.exists():
+        build_cache(toy2, world.root / "raw", cache, world.spec)
+    checkpoint = world.root / "run" / "checkpoints" / "final.pt"
+    return toy2, PiperPolicyService(checkpoint, device="cpu", dataset_dir=world.root / "piper", task="toy2", **kw)
+
+
+def spy_on_text(service, monkeypatch) -> list:
+    """Every instruction list the policy's text encoder is called with."""
+    seen = []
+    encoder = service.policy.text_encoder
+    original = encoder.forward
+
+    def forward(texts, *args, **kwargs):
+        seen.append(list(texts))
+        return original(texts, *args, **kwargs)
+
+    monkeypatch.setattr(encoder, "forward", forward)
+    return seen
+
+
+def test_a_task_override_serves_the_other_instruction_to_the_policy(world, monkeypatch):
+    with pytest.MonkeyPatch.context() as mp:
+        toy2, served = toy2_service(world, mp)
+        meta = served.metadata()
+        assert meta["instruction"] == toy2.language and meta["task_key"] == "piper/toy"
+        assert meta["task_override"] == {"checkpoint_task": "toy", "served_task": "toy2"}
+        assert world.service.metadata()["task_override"] is None
+        # the instruction the policy's text encoder receives, for the same observation and seed
+        seen_toy2 = spy_on_text(served, monkeypatch)
+        a = served.infer(good_request(world, instruction=toy2.language, seed=5))["actions"]
+        assert seen_toy2 and all(texts == [toy2.language] for texts in seen_toy2)
+        seen_toy = spy_on_text(world.service, monkeypatch)
+        b = world.service.infer(good_request(world, seed=5))["actions"]
+        assert seen_toy and all(texts == [LANGUAGE] for texts in seen_toy)
+        assert a != b  # the instruction reaches the prediction
+        with pytest.raises(RequestError, match="not the trained one"):
+            served.infer(good_request(world))  # toy's instruction is not the served one
+
+
+def test_a_task_override_must_share_the_checkpoints_embodiment(world):
+    import dataclasses
+
+    other = dataclasses.replace(world.task, name="toy3", embodiment="agilex_piper_table2_336")
+    checkpoint = world.root / "run" / "checkpoints" / "final.pt"
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(piper_tasks.TASKS, world.task.name, world.task)
+        mp.setitem(piper_tasks.TASKS, "toy3", other)
+        with pytest.raises(ValueError, match="trained as agilex_piper_table2_336"):
+            PiperPolicyService(checkpoint, device="cpu", dataset_dir=world.root / "piper", task="toy3")
+
+
+def test_trained_n_demos_reads_a_single_task_or_a_continual_config(tmp_path):
+    import importlib.util
+
+    from flowcl.utils.libero_paths import repo_root
+
+    spec = importlib.util.spec_from_file_location("serve_piper", repo_root() / "scripts" / "hw" / "serve_piper.py")
+    serve = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(serve)
+    single = tmp_path / "single" / "checkpoints" / "final.pt"
+    single.parent.mkdir(parents=True)
+    (tmp_path / "single" / "config.yaml").write_text("data:\n  n_demos: 114\n")
+    assert serve.trained_n_demos(single) == 114
+    cl = tmp_path / "cl" / "checkpoints" / "stage1.pt"
+    cl.parent.mkdir(parents=True)
+    (tmp_path / "cl" / "config.yaml").write_text(
+        "curriculum:\n  tasks:\n  - {task_key: piper/a, n_demos: 114}\n  - {task_key: piper/b, n_demos: 103}\n")
+    torch.save({"task_key": "piper/b"}, cl)
+    assert serve.trained_n_demos(cl) == 103
+    assert serve.trained_n_demos(cl, "piper/a") == 114
+    assert serve.trained_n_demos(cl, "piper/c") is None
+    assert serve.trained_n_demos(tmp_path / "none" / "checkpoints" / "x.pt") is None
