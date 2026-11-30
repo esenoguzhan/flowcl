@@ -168,6 +168,12 @@ changes.
       `piper_plain`, ended Mon 30 Nov 05:18, "PLAIN DONE ok"). Their checks run on training scenes, so they show fit,
       not transfer: approach MAE 0.006 for both; carry-time opening 0.08–0.10 for plus_all against 0.00–0.03 for plain;
       both leave home within 2 s in sun and demo light, 0.79 in the transition light. These two are the arm candidates.
+  - **Paired arm session, Mon 30 Nov 15:33–16:08** (`runs/2026-11-30_piper_weekend_rollouts.md`): B, plus45_shift8 and
+    plus45 (the held-out twins of the two final fits) on Friday's six held-out scenes, one run each, order reversed per
+    scene, light inside the demos' range (no sun). **Placed: shift8 6 of 6, B 5 of 6, plus45 4 of 6, all first try.**
+    One run per scene does not separate them (two discordant scenes at most, p = 0.5); the lean agrees with the rule's
+    pick. Episode 28 failed for B (both days) and plus45; B flipped 70 between Friday and today. Every failure is a stall
+    with the gripper shut on nothing and no retry; the weak grasps closed high (z 110–121 against shift8's 99–104).
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
