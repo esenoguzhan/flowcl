@@ -135,9 +135,9 @@ changes.
       ep 70's plate by the base (B held the grape at the rim without releasing), long stalls with the gripper shut.
     - Three runs are logged under episode 3: PiperStudio resets the scene picker at every server switch. The scenes
       were checked by image (`piper_session_diag.py scenes`).
-  - **Weekend queue `scripts/queue_piper_weekend.sh`, tmux `piper_weekend`, to the Mon 30 Nov 12:30 cutoff** (the arm
-    session is at 13:00; launched Sat 28 Nov about 04:10, the dry run ends it Mon 30 Nov about 00:00; logs
-    `results/piper_queue/weekend/`, runs `results/piper_weekend/`; the status is the last line of `queue.log`):
+  - **Weekend queue `scripts/queue_piper_weekend.sh`, tmux `piper_weekend`, Sat 28 Nov 04:08 – Sun 29 Nov 21:34,
+    "QUEUE DONE ok"** (cutoff Mon 30 Nov 12:30, before the arm session; logs `results/piper_queue/weekend/`, runs
+    `results/piper_weekend/`; every run has `final.pt` and its three checks; no Xid in the kernel log):
     - **Data:** `new_grape_2`, 39 demos recorded Fri 27 Nov 16:02–16:47 at the two layouts that failed (plate by the
       base; grape next to the plate). Tasks `new_grape_plus_trim2_ho10_336` (114 trained, new_grape's 10 held out,
       four demos close to held-out scenes and the rim release left out) and `new_grape_plus_trim2_336` (128).
@@ -154,6 +154,20 @@ changes.
       Fixed sampling noise is a server option (`serve_piper.py --fixed-noise`), reported apart from zero-shot runs.
     - The first launch, Fri evening, never happened: the 17:45 desktop logout killed the session preparing it. The
       queue now resumes from disk when relaunched and moves a failed training's directory aside before a retry.
+    - **Held out (new_grape's 10 scenes, relit front + wrist), every new run beats B on approach:** MAE 0.0199–0.0234 rad
+      against B's 0.0269. Scene 28, B's worst, falls from 0.052 to 0.012–0.014 (dino4 0.033). Release recall is 1.00 on
+      70, 69 and 64 for every run, with no carry-time opening there. Offline held-out joint MAE 0.028–0.033 (holding the
+      last command 0.042). All leave home within 2 s in sun and demo light (≥ 0.97); the transition light is the weak
+      one (0.81–0.98).
+    - **The rule picked `plus45_shift8`** (lowest approach MAE, 0.0201; no other run within 5 %); `plus45_dino4` was
+      excluded (carry-time opening 0.10 against B's 0.00). The margin is under plus45's own seed spread (seed 0 0.0216,
+      seed 1 0.0199), and shift8 has lower plausible reach (0.76 against plus45's 0.90 and 0.88 at seeds 0 and 1) and no
+      on-time release in 22 % of scene 3's relit variants, the only flag on B's placed scenes (`shortlist.md`).
+    - **Final fits on all 128 demos, 50,300 steps:** `plus_all` (the rule's recipe, ended Sun 29 Nov 21:30) and, at the
+      user's call, `plus_all_plain` (plain plus45, exploratory; `results/piper_queue/weekend/plus_all_plain.sh`, tmux
+      `piper_plain`, ended Mon 30 Nov 05:18, "PLAIN DONE ok"). Their checks run on training scenes, so they show fit,
+      not transfer: approach MAE 0.006 for both; carry-time opening 0.08–0.10 for plus_all against 0.00–0.03 for plain;
+      both leave home within 2 s in sun and demo light, 0.79 in the transition light. These two are the arm candidates.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
