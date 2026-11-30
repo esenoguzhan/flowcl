@@ -12,6 +12,20 @@ rolled out on each task from episode 0 of the shared evaluation set. Over all 50
 episodes, this checkpoint succeeds on 90 / 76 / 78 / 74 / 72% of T1–T5. T5 is exploratory
 (seed 0 only); the 4-task results below hold on 3 seeds.</sub>
 
+## On a real robot: AgileX Piper (Stage B, in progress)
+
+![The policy placing a grape on a plate in six scenes it never saw in training](docs/assets/piper_heldout_6of6.gif)
+
+<sub>**Single-task proof on hardware.** The same policy architecture (frozen DINOv2-S, 54M trainable
+parameters) trained from scratch on 114 teleoperated demonstrations of *pick up the purple grape and
+put it on the blue plate*: front and wrist cameras, absolute joint targets at 15 Hz. It then ran
+closed-loop on six held-out scenes, each set up from the first frame of a recorded episode whose
+layout was kept out of training. The robot executes the predicted actions as they are, with no
+smoothing or blending. The policy placed the grape in all six, each on the first try. That is one
+run per scene, so it is not yet a success rate. The clip is a time-lapse of the frames the policy
+received, one every 0.53 s, played at 4x. The black corner is the image mask used in training.
+Record: [docs/runs/2026-11-30_piper_weekend_rollouts.md](docs/runs/2026-11-30_piper_weekend_rollouts.md).</sub>
+
 ## Main result: forgetting, and what protects against it
 
 ![Final checkpoints of three methods rolled out on all four tasks](docs/assets/forgetting_grid.gif)
