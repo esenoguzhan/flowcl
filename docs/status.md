@@ -175,6 +175,29 @@ changes.
     pick. Episode 28 failed for B (both days) and plus45; B flipped 70 between Friday and today. Every failure is a stall
     with the gripper shut on nothing and no retry; the weak grasps closed high (z 110–121 against shift8's 99–104).
   - **F1 proof gate, Mon 30 Nov 16:45–17:01** (`runs/2026-11-30_piper_f1_gate.md`): shift8 on the four other held-out scenes; with the six above, **9 of 10 placed** (first run per scene). 69 failed: it held the grape at the plate by the base for 46 s without releasing (its second try placed, not counted). Passes on success and cycle time (max 3 min 12 s).
+- **Piper carrot, and grape → carrot under GPM e99, Mon 30 Nov 22:48 – Tue 1 Dec 10:19, "QUEUE DONE ok"**
+  (`runs/2026-12-01_piper_carrot_gpm.md`; exploratory, ahead of F2–F4; offline only, no arm run yet).
+  - **Data:** `carrot_pot`, 114 demos recorded Mon 30 Nov on the same table. Episode 83 is left out (its video holds 28
+    frames more than its rows). Task `carrot_pot_trim2_ho10_336`: 103 train, 10 held out (every 11th from 5).
+  - **Runs, both with the shift8 recipe at 36,200 steps:**
+    - **GPM:** the F1 grape model, adopted bitwise as stage 0 (new `run_continual --init-stage0-checkpoint`), then
+      carrot under `gpm_e99`. With two tasks, plain, e99 and adaptive train identically.
+    - **Carrot alone** (gate0).
+    - There is no seq_ft contrast (the user's choice), so grape's retention cannot be attributed to GPM.
+  - **Grape on its 10 held-out scenes, before → after carrot:**
+    - joint 0.0278 → 0.0296 rad (holding the last command 0.0417);
+    - gripper 5.3 → 7.1 mm;
+    - relit approach, release recall and departure from home unchanged;
+    - **relit plausible reach 0.76 → 0.51** (7, 16, 23, 28): watch the first reach on the arm.
+  - **Carrot:** GPM is at least as good as carrot alone: joint 0.0271 against 0.0293 rad, relit approach 0.0192
+    against 0.0236.
+  - **The grape probe rose 7.4×** (0.028 → 0.204), but it is in-sample. shift8 had memorised its training demos (flow
+    loss 0.021, against 0.432 held out). Carrot took that fit away (6–8×), while the held-out flow loss rose 27 %.
+  - **Next, the arm session:**
+    - shift8 against GPM `stage1.pt` on grape's 10 held-out layouts, the order alternated; serve with
+      `serve_piper.py --task new_grape_plus_trim2_ho10_336`;
+    - GPM against carrot alone on carrot's 10;
+    - a same-scene instruction test with both objects in view and one start pose.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
