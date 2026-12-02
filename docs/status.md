@@ -222,6 +222,15 @@ changes.
     - The GPM memory covered release inputs like every other phase, so the memory fixes are dropped. The fixed
       primary reading was "inconclusive" (entry floor).
     - Next: find what in the 2 Dec observations delays the opening (image/state swap, offline).
+  - **Release swap, offline, Wed 2 Dec** (`runs/2026-12-02_piper_release_swap.md`; `8d366ee`):
+    - **Setup:** front × wrist × state swapped between nearest same-scene requests of the two days (335 + 96
+      pairs), with colour and state-split arms; replay gate passed on all 431 native requests.
+    - **By the fixed rules the factor is not identified.** The primary gap is "matched gap unresolved" (GPM
+      +0.21 [−0.03, +0.48]); the gap lies in 4 of 9 scenes.
+    - **Descriptively the wrist image carries it.** Neither the state nor the wrist image's global colour does.
+      In five scenes, matching the pose removes the day difference.
+    - **Leading candidate:** where and how the gripper hovered (higher on 2 Dec; turned 0.5–0.6 rad on 70 and
+      73), as the wrist camera sees it. Light is less likely; GPM against day is not separable offline.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
