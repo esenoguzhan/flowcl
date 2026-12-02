@@ -5,7 +5,7 @@ clip is a time-lapse of what the policy saw, not a video. The front camera's pol
 training (flowcl/data/images.py), which also hides the desk and the operator beside the table.
 
     uv run python scripts/hw/piper_demo_gif.py --runs DIR [DIR ...] --labels "scene 1" ... \
-        --title "..." --out docs/assets/piper_demo.gif [--speed 4] [--tile 320 240]
+        --title "..." --out docs/assets/piper_demo.gif [--speed 4] [--tile 320 240] [--every 2]
 """
 
 from __future__ import annotations
@@ -66,6 +66,8 @@ def main() -> None:
     ap.add_argument("--cols", type=int, default=3)
     ap.add_argument("--tile", nargs=2, type=int, default=(320, 240))
     ap.add_argument("--hold-s", type=float, default=2.0, help="seconds (playback) on the last frame")
+    ap.add_argument("--every", type=int, default=1,
+                    help="show every Nth logged request (2 halves the frames and the file; the speed is kept)")
     ap.add_argument("--end-labels", nargs="+", default=None,
                     help="per run, shown from the run's last frame on (the outcome, e.g. 'placed')")
     ap.add_argument("--outcomes", nargs="+", choices=("success", "fail"), default=None,
@@ -77,7 +79,7 @@ def main() -> None:
 
     w, h = args.tile
     runs = [run_frames(r) for r in args.runs]
-    step = min(np.median(np.diff([t for t, _ in fr])) for fr, _ in runs)  # one logged request
+    step = args.every * min(np.median(np.diff([t for t, _ in fr])) for fr, _ in runs)  # one (or N) logged requests
     fps = args.speed / step
     end = max(fr[-1][0] for fr, _ in runs)
     n = int(np.ceil(end / step)) + 1 + int(round(args.hold_s * fps))

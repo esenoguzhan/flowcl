@@ -28,6 +28,31 @@ it before the 60 s limit. The clip is a time-lapse of the frames the policy rece
 [the proof gate](docs/runs/2026-11-30_piper_f1_gate.md) and
 [the first six runs](docs/runs/2026-11-30_piper_weekend_rollouts.md).</sub>
 
+![A carrot-only policy putting a carrot in a pot in ten scenes it never saw in training, all ten successfully](docs/assets/piper_carrot_only_10of10.gif)
+
+<sub>**A second task, trained on its own.** The same recipe trained on 103 demonstrations of *pick up
+the carrot and put it in the pot*, recorded on the same table. On its ten held-out scenes, one run
+each, it put the carrot in the pot in all ten. In three runs the gripper opened only partway, but
+the carrot still dropped into the pot. Same time-lapse as above. Record:
+[carrot on the arm](docs/runs/2026-12-02_piper_carrot_rollouts.md).</sub>
+
+![One checkpoint that learned grape, then carrot, doing both tasks on held-out scenes: carrot 9 of 10, grape 8 of 10](docs/assets/piper_gpm_carrot_grape.gif)
+
+<sub>**Continual learning on hardware: one checkpoint, two tasks.** The grape policy above, trained
+further on the carrot demonstrations under GPM, which projects the carrot updates away from the
+subspace the grape task uses. The carrot stage trains on carrot demonstrations only. The same
+checkpoint then ran both tasks, each in its own held-out scenes with its own instruction, one run
+per scene. It placed the carrot in 9 of 10 (the carrot-only policy: 10 of 10) and the grape in 8 of
+10 (before carrot: 9 of 10). Grape 8 is scene 8 above, which it now placed; a safety limit stopped
+that run after the release, before the arm got home. Every failure carried the object to its target
+and never let go before the 60 s limit (carrot 3, grape 4 and 9). On grape it also hesitated: on
+three scenes it waited 10–38 s at the plate before releasing, and it released 11–21 mm higher than
+before carrot. With one run per scene and one seed, the counts do not tell the methods apart.
+Whether the policy follows the instruction with both objects in view is not tested yet. This clip
+shows every second frame the policy received (one every 1.07 s), at 4x. Records:
+[carrot](docs/runs/2026-12-02_piper_carrot_rollouts.md) and
+[grape retention](docs/runs/2026-12-02_piper_grape_retention.md).</sub>
+
 ## Main result: forgetting, and what protects against it
 
 ![Final checkpoints of three methods rolled out on all four tasks](docs/assets/forgetting_grid.gif)
