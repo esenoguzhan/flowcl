@@ -518,6 +518,351 @@ def height_figure(days: dict, models: dict, path: Path) -> None:
     print(f"[replay] figure -> {path}")
 
 
+# ---- demos (A) -----------------------------------------------------------------------------------------------
+
+def release_tick(command_m: np.ndarray) -> int | None:
+    """The tick of plate_point's crossing: the first command past 30 mm after the grasp."""
+    g = np.asarray(command_m) * 1000.0
+    wide = np.where(g > 60.0)[0]
+    if not len(wide):
+        return None
+    shut = np.where(g[wide[0]:] <= 20.0)[0]
+    if not len(shut):
+        return None
+    s = wide[0] + shut[0]
+    up = np.where(g[s:] > 30.0)[0]
+    return int(s + up[0]) if len(up) else None
+
+
+def carry_start(command_m: np.ndarray) -> int | None:
+    g = np.asarray(command_m) * 1000.0
+    wide = np.where(g > 60.0)[0]
+    if not len(wide):
+        return None
+    shut = np.where(g[wide[0]:] <= 20.0)[0]
+    return int(wide[0] + shut[0]) if len(shut) else None
+
+
+def agreement(pred_open: bool, rec_open: bool) -> str:
+    return {(True, True): "both_open", (False, False): "both_hold", (True, False): "model_early",
+            (False, True): "model_late"}[(pred_open, rec_open)]
+
+
+def cmd_demos(args) -> int:
+    import torch
+    from flowcl.data.dataset import ChunkedActionDataset, collate_chunks
+    from flowcl.data.piper_adapter import iter_cache_episodes
+    from flowcl.data.piper_tasks import cache_path, get_task
+    from flowcl.train.checkpoint import load_checkpoint
+    from flowcl.train.trainer import move_batch
+
+    device = torch.device(args.device)
+    task = get_task(GRAPE_TASK)
+    held_out = list(range(task.n_train, task.n_episodes))
+    loaded = {m: load_checkpoint(ROOT / ck, device=device) for m, ck in (("shift8", SHIFT8_CKPT), ("gpm", GPM_CKPT))}
+    spec = loaded["shift8"].spec
+    if loaded["gpm"].spec.name != spec.name:
+        raise SystemExit("the two checkpoints have different embodiments")
+    episodes = list(iter_cache_episodes(cache_path(task.name), spec, episode_indices=held_out))
+    H, D = spec.action.chunk_horizon, spec.d_action
+    noise = torch.stack([torch.randn((H, D), generator=torch.Generator().manual_seed(s)) for s in range(args.seeds)])
+
+    @torch.no_grad()
+    def predict(m: str, ep, ticks: list[int]) -> np.ndarray:
+        """(len(ticks), seeds, H) gripper predictions (m), the same noise per seed for every model and tick."""
+        L = loaded[m]
+        ds = ChunkedActionDataset([ep], spec, L.stats, horizon=H)
+        out = []
+        for t in ticks:
+            batch = collate_chunks([ds[t]] * args.seeds)
+            chunk = L.policy.sample(move_batch(batch, device), noise=noise.to(device)).float().cpu().numpy()
+            out.append(L.stats.denormalize_action(chunk)[..., 6])
+        return np.stack(out)
+
+    rows, per_ep = [], {}
+    for ep in episodes:
+        raw_ep = int(ep.meta["raw_episode_index"])
+        cmd, meas = ep.action[:, 6], ep.state[:, 6]
+        t = np.arange(len(cmd)) / RATE_HZ
+        h = hold(t, meas)
+        t30, tc = release_tick(cmd), carry_start(cmd)
+        if h is None or t30 is None or tc is None:
+            raise SystemExit(f"demo {raw_ep}: no grasp or release found")
+        thr = h["threshold_m"]
+        window = [s for s in range(t30 - 15, t30) if s >= 0]
+        carry = list(range(tc, max(tc, t30 - 15), 2))
+        res = {"raw_episode": raw_ep, "t30": t30, "held_mm": h["held_m"] * 1000.0,
+               "recorded_crossing_tick": [t30 - s for s in window], "window": {}, "premature": {}}
+        for m in loaded:
+            pw = predict(m, ep, window)
+            pc = predict(m, ep, carry) if carry else np.zeros((0, args.seeds, H))
+            onsets, init_err, cats = [], [], {"both_open": 0, "both_hold": 0, "model_early": 0, "model_late": 0}
+            for j, s in enumerate(window):
+                rec = cmd[s:s + H]
+                rec = np.r_[rec, np.full(H - len(rec), cmd[-1])]
+                rec_open = executed_max(rec, *P_EXECUTED) > thr
+                row_on = []
+                for k_ in range(args.seeds):
+                    o = onset_tick(pw[j, k_], 0.030)
+                    row_on.append(o)
+                    init_err.append(None if o is None else o - (t30 - s))
+                    cats[agreement(bool(executed_max(pw[j, k_], *P_EXECUTED) > thr), bool(rec_open))] += 1
+                onsets.append(row_on)
+            prem = [bool(executed_max(pc[j, k_], *P_EXECUTED) > thr) for j in range(len(carry))
+                    for k_ in range(args.seeds)]
+            errs = [e for e in init_err if e is not None]
+            res["window"][m] = {"onsets": onsets, "initiation_error_ticks": init_err, "agreement": cats,
+                                "median_error": float(np.median(errs)) if errs else None,
+                                "no_crossing_share": float(np.mean([e is None for e in init_err]))}
+            res["premature"][m] = {"chunks": len(prem), "share": float(np.mean(prem)) if prem else None}
+        per_ep[raw_ep] = res
+        print(f"[demos] demo {raw_ep:3d} t30 {t30:4d} held {res['held_mm']:4.1f} mm | " + " | ".join(
+            f"{m}: init median {res['window'][m]['median_error']} no-cross {res['window'][m]['no_crossing_share']:.2f}"
+            f" {res['window'][m]['agreement']} premature {res['premature'][m]['share']}" for m in loaded), flush=True)
+
+    # paired per demo: the initiation error averaged over the window, per seed, GPM - shift8 (seeds shared). A chunk
+    # with no 30 mm crossing in its 16 ticks counts at tick 16, a lower bound on how late it is.
+    def err_matrix(m):
+        out = []
+        for r in per_ep.values():
+            on = r["window"][m]["onsets"]
+            rel = r["recorded_crossing_tick"]
+            arr = np.array([[(H if o is None else o) - rel[j] for o in on[j]] for j in range(len(rel))], np.float64)
+            out.append(arr.mean(0))
+        return out
+    summary = {"initiation_gpm_minus_shift8": bootstrap_paired(err_matrix("gpm"), err_matrix("shift8")),
+               "agreement": {m: {k: int(sum(r["window"][m]["agreement"][k] for r in per_ep.values()))
+                                 for k in ("both_open", "both_hold", "model_early", "model_late")} for m in loaded},
+               "premature": {m: float(np.mean([r["premature"][m]["share"] for r in per_ep.values()
+                                               if r["premature"][m]["share"] is not None])) for m in loaded}}
+    d = summary["initiation_gpm_minus_shift8"]
+    print(f"[demos] initiation error, GPM - shift8 (ticks; later = positive): {d['diff']:+.2f} "
+          f"[{d['lo']:+.2f}, {d['hi']:+.2f}] over {d['scenes']} demos")
+    print(f"[demos] agreement with the demonstrator at held + 10 mm: {summary['agreement']}")
+    print(f"[demos] premature carry openings (share of chunks): {summary['premature']}")
+    for m, ck in (("gpm", GPM_CKPT), ("shift8", SHIFT8_CKPT)):
+        out_dir = (ROOT / ck).parent.parent / "release_check"
+        out_dir.mkdir(exist_ok=True)
+        (out_dir / "demos.json").write_text(json.dumps({"checkpoint": ck, "seeds": args.seeds, "summary": summary,
+                                                        "episodes": per_ep}, indent=1, default=float) + "\n")
+    print(f"[demos] -> release_check/demos.json beside both checkpoints")
+    return 0
+
+
+# ---- memory (C) ----------------------------------------------------------------------------------------------
+
+PHASES = ("approach", "grasp", "carry", "release", "other")
+HALF_S_TICKS = 7                    # +- 0.5 s at 15 Hz
+CL_RUN = "results/piper_cl/piper_grape_carrot__gpm_projected_adam_e99__seed0"
+
+
+def close_tick(command_m: np.ndarray) -> int | None:
+    """As piper_relight_check.close_onset, on the recorded command: after it was wider than 60 mm, the first tick
+    10 mm below its widest opening so far."""
+    g = np.asarray(command_m) * 1000.0
+    wide = np.where(g > 60.0)[0]
+    if not len(wide):
+        return None
+    below = np.where(g[wide[0]:] < np.maximum.accumulate(g[wide[0]:]) - 10.0)[0]
+    return int(wide[0] + below[0]) if len(below) else None
+
+
+def phase_of(t: int, close: int | None, t30: int | None) -> int:
+    """Each window (by its start tick) in exactly one phase: release (t30 +- 0.5 s) before grasp (close +- 0.5 s),
+    then approach (the 2 s before the grasp window), carry (between grasp and release windows), other."""
+    if t30 is not None and abs(t - t30) <= HALF_S_TICKS:
+        return PHASES.index("release")
+    if close is not None and abs(t - close) <= HALF_S_TICKS:
+        return PHASES.index("grasp")
+    if close is not None and close - 30 <= t < close - HALF_S_TICKS:
+        return PHASES.index("approach")
+    if close is not None and t > close + HALF_S_TICKS and (t30 is None or t < t30 - HALF_S_TICKS):
+        return PHASES.index("carry")
+    return PHASES.index("other")
+
+
+def phase_capture_class():
+    """ActivationCapture that also splits every selected row's Gram by the phase of the window it came from.
+
+    The parent does its accumulation unchanged (same position draws, same order), so its Grams are the original
+    capture's; the per-phase Grams are built from the very rows the parent selected and sum to them."""
+    from flowcl.analysis.hooks import KIND_STATE, ActivationCapture
+
+    class PhaseCapture(ActivationCapture):
+        PHASE_IDS: np.ndarray = np.zeros(0, int)     # per dataset index, set before the capture
+        BATCH_SIZE: int = 0
+
+        def __init__(self, *a, **k):
+            super().__init__(*a, **k)
+            type(self).LAST = self                    # capture_task_grams returns only the accumulators
+            self._calls, self._ids, self._stash = 0, None, None
+            self.phase_gram = {n: {v: [torch_zeros(acc.d_in) for _ in PHASES] for v in acc.views}
+                               for n, acc in self.accumulators.items()}
+            self.phase_n = {n: {v: [0] * len(PHASES) for v in acc.views} for n, acc in self.accumulators.items()}
+
+        def batch_context(self, s, action_mask=None):
+            start = self._calls * self.BATCH_SIZE
+            self._ids = self.PHASE_IDS[start:start + int(s.shape[0])]
+            self._calls += 1
+            return super().batch_context(s, action_mask)
+
+        def _select(self, eligible):
+            b, t = super()._select(eligible)
+            if self._stash is not None:
+                self._stash.append((b, t))
+            return b, t
+
+        def _accumulate(self, layer, acc, x):
+            self._stash = []
+            super()._accumulate(layer, acc, x)
+            stash, self._stash = self._stash, None
+            x2 = x.unsqueeze(1) if layer.kind == KIND_STATE else x
+            for view, (b, t) in zip(acc.views, stash):
+                if b.numel() == 0:
+                    continue
+                import torch
+                rows = x2[b.to(x2.device), t.to(x2.device)].to("cpu", torch.float64)
+                ph = torch.from_numpy(self._ids[b.numpy()])
+                for k in range(len(PHASES)):
+                    sel = ph == k
+                    if bool(sel.any()):
+                        part = rows[sel]
+                        self.phase_gram[layer.name][view][k].addmm_(part.T, part)
+                        self.phase_n[layer.name][view][k] += int(part.shape[0])
+
+    return PhaseCapture
+
+
+def torch_zeros(d: int):
+    import torch
+    return torch.zeros(d, d, dtype=torch.float64)
+
+
+def cmd_memory(args) -> int:
+    import torch
+    from flowcl.analysis.projection_diagnostics import output_change
+    from flowcl.analysis.subspace import captured_energy_fraction, extend_basis, load_bases
+    from flowcl.data.tasks import TaskRef
+    from flowcl.experiments import gate2
+    from flowcl.train.checkpoint import load_checkpoint
+    from flowcl.train.pipeline import build_dataset
+    from flowcl.utils.seeding import derive_seed
+
+    run = ROOT / CL_RUN
+    log0 = json.loads((run / "method/gpm_logs_task0.json").read_text())
+    ns, task_key = log0["seed_namespace_run_id"], log0["task_key"]
+    stored, _ = load_bases(run / "method/memory_task0.pt")
+    device = torch.device(args.device)
+    s0 = load_checkpoint(run / "checkpoints/stage0.pt", device=device)
+    s1 = load_checkpoint(run / "checkpoints/stage1.pt", device=torch.device("cpu"))
+    dataset = build_dataset([TaskRef.from_key(task_key)], s0.spec, s0.stats, n_demos=114)
+    if len(dataset) != log0["capture_windows"]:
+        raise SystemExit(f"{len(dataset)} windows, the stage-0 capture visited {log0['capture_windows']}")
+
+    phase_ids = np.empty(len(dataset), int)
+    starts = {}
+    for i in range(len(dataset)):
+        idx = dataset._index[i]
+        if idx.episode_idx not in starts:
+            cmd = dataset.episodes[idx.episode_idx].action[:, 6]
+            starts[idx.episode_idx] = (close_tick(cmd), release_tick(cmd))
+        phase_ids[i] = phase_of(idx.t, *starts[idx.episode_idx])
+    print(f"[memory] {len(dataset)} windows by phase: "
+          + ", ".join(f"{p} {int((phase_ids == k).sum())}" for k, p in enumerate(PHASES)), flush=True)
+
+    cfg = gate2.load_subspace_config(ROOT / "configs/analysis/subspace.yaml")
+    PhaseCapture = phase_capture_class()
+    PhaseCapture.PHASE_IDS, PhaseCapture.BATCH_SIZE = phase_ids, int(cfg.batch_size)
+    original = gate2.ActivationCapture
+    gate2.ActivationCapture = PhaseCapture
+    try:
+        capture = gate2.capture_task_grams(
+            s0.policy, dataset, cfg, device,
+            probe_seed=derive_seed(ns, f"gpm_memory_probe::{task_key}", 0),
+            capture_seed=derive_seed(ns, f"gpm_memory::{task_key}", 0))
+    finally:
+        gate2.ActivationCapture = original
+    if capture.n_windows != log0["capture_windows"]:
+        raise SystemExit(f"capture visited {capture.n_windows} windows, the log says {log0['capture_windows']}")
+    pcap = PhaseCapture.LAST
+
+    w1 = {e.name: e.module.weight.detach().to("cpu", torch.float64) for e in s1.policy.projectable_layers()}
+    layers, problems = {}, []
+    for entry in s0.policy.projectable_layers():
+        name = entry.name
+        view = capture.primary_view(name)
+        K = capture.accumulators[name].gram[view]
+        Kp = pcap.phase_gram[name][view]
+        logged = log0["memory"][name]
+        # validation: the rebuilt 0.95 basis against the stored one and the logged coverage
+        M95, info95 = extend_basis(None, K, 0.95, name, neg_tol=cfg.neg_tol, rank_tol=cfg.rank_tol)
+        S = stored[name].basis(0.95).to(torch.float64)
+        P_new, P_old = M95 @ M95.T, S @ S.T
+        proj_err = float(torch.linalg.norm(P_new - P_old) / max(float(torch.linalg.norm(P_old)), 1e-300))
+        sum_err = float(torch.linalg.norm(sum(Kp) - K) / max(float(torch.linalg.norm(K)), 1e-300))
+        cov = float(info95["captured_energy_fraction"])
+        ok = (M95.shape[1] == S.shape[1] and proj_err <= 1e-3 and abs(cov - logged["captured_energy_fraction"]) <= 1e-6
+              and sum_err <= 1e-9 and view == logged["view"])
+        if not ok:
+            problems.append(f"{name}: rank {M95.shape[1]} vs {S.shape[1]}, projector {proj_err:.1e}, coverage "
+                            f"{cov:.6f} vs {logged['captured_energy_fraction']:.6f}, phase sum {sum_err:.1e}, "
+                            f"view {view} vs {logged['view']}")
+        M99, info99 = extend_basis(None, K, 0.99, name, neg_tol=cfg.neg_tol, rank_tol=cfg.rank_tol)
+        W0 = entry.module.weight.detach().to("cpu", torch.float64)
+        D = w1[name] - W0
+        per = {}
+        for k, phase in enumerate(PHASES):
+            tr = float(torch.trace(Kp[k]))
+            if tr <= 0:
+                per[phase] = None
+                continue
+            per[phase] = {"n": pcap.phase_n[name][view][k], "input_energy": tr,
+                          "captured_95": captured_energy_fraction(M95, Kp[k]),
+                          "captured_99": captured_energy_fraction(M99, Kp[k]),
+                          "change_per_input_energy": output_change(D, W0, Kp[k])["energy"] / tr}
+        layers[name] = {"view": view, "d_in": int(K.shape[0]), "rank_95": int(M95.shape[1]),
+                        "rank_99": int(M99.shape[1]), "coverage_95": cov, "projector_err": proj_err,
+                        "phase_sum_err": sum_err, "phases": per}
+    print(f"[memory] rebuilt stage-0 memory: {len(layers) - len(problems)} of {len(layers)} layers match the stored "
+          f"basis and the logged coverage" + (f"; MISMATCH:\n  " + "\n  ".join(problems[:10]) if problems else ""),
+          flush=True)
+
+    # summary over layers whose release phase has samples
+    def frac(name, phase, key):
+        v = layers[name]["phases"].get(phase)
+        return None if v is None else v[key]
+    names = [n for n in layers if all(layers[n]["phases"].get(p) for p in ("approach", "carry", "release"))]
+    lower = [n for n in names if frac(n, "release", "captured_95") <= min(frac(n, "carry", "captured_95"),
+                                                                          frac(n, "approach", "captured_95")) - 0.05]
+    top_change = [n for n in names if max((p for p in PHASES if layers[n]["phases"].get(p)),
+                                          key=lambda p: frac(n, p, "change_per_input_energy")) == "release"]
+    med = {p: {k: float(np.median([frac(n, p, k) for n in names if layers[n]["phases"].get(p)]))
+               for k in ("captured_95", "captured_99")} for p in PHASES}
+    rel_change = {p: float(np.median([frac(n, p, "change_per_input_energy") / frac(n, "carry", "change_per_input_energy")
+                                      for n in names if layers[n]["phases"].get(p)
+                                      and frac(n, "carry", "change_per_input_energy") > 0])) for p in PHASES}
+    summary = {"layers": len(layers), "validated": len(layers) - len(problems), "problems": problems,
+               "compared_layers": len(names), "release_5pt_below_carry_and_approach": len(lower),
+               "release_highest_change": len(top_change), "median_captured": med,
+               "median_change_relative_to_carry": rel_change,
+               "mechanism_supported": bool(not problems and len(lower) > len(names) / 2
+                                           and len(top_change) > len(names) / 2)}
+    print(f"[memory] median captured fraction by phase (0.95 / 0.99 basis): " + "  ".join(
+        f"{p} {v['captured_95']:.3f}/{v['captured_99']:.3f}" for p, v in med.items()))
+    print(f"[memory] release >= 5 points below carry and approach at 0.95: {len(lower)} of {len(names)} layers; "
+          f"carrot's change per unit input energy highest on release: {len(top_change)} of {len(names)}")
+    print(f"[memory] median change per unit input energy relative to carry: "
+          + "  ".join(f"{p} {v:.2f}" for p, v in rel_change.items()))
+    print(f"[memory] mechanism supported: {summary['mechanism_supported']}")
+    out = run / "release_check" / "memory.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps({"seed_namespace": ns, "task_key": task_key, "phase_windows":
+                               {p: int((phase_ids == k).sum()) for k, p in enumerate(PHASES)},
+                               "summary": summary, "layers": layers}, indent=1, default=float) + "\n")
+    print(f"[memory] -> {out}")
+    return 0 if not problems else 1
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -530,8 +875,14 @@ def main() -> None:
     r.add_argument("--seeds", type=int, default=16)
     r.add_argument("--positions", type=int, default=5, help="requests after entry summarised by position")
     r.add_argument("--figure", action="store_true")
+    d = sub.add_parser("demos")
+    d.add_argument("--device", default="cuda")
+    d.add_argument("--seeds", type=int, default=16)
+    m = sub.add_parser("memory")
+    m.add_argument("--device", default="cuda")
     args = p.parse_args()
-    sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay}[args.cmd](args))
+    sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay, "demos": cmd_demos,
+              "memory": cmd_memory}[args.cmd](args))
 
 
 if __name__ == "__main__":

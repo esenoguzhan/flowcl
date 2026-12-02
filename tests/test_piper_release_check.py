@@ -137,3 +137,28 @@ def test_bootstrap_paired_sign_and_interval():
     a = [rng.random(16) < 0.5 for _ in range(10)]
     d = rc.bootstrap_paired(a, a, reps=200)
     assert d["diff"] == 0.0 and d["lo"] == 0.0 and d["hi"] == 0.0     # shared seeds: identical outcomes, no spread
+
+
+def test_release_tick_carry_start_and_agreement():
+    g = np.r_[np.zeros(5), np.full(5, 0.08), np.full(10, 0.0), [0.025, 0.035, 0.06, 0.09]]
+    assert rc.carry_start(g) == 10
+    assert rc.release_tick(g) == 21
+    assert rc.release_tick(np.zeros(8)) is None
+    assert rc.agreement(True, False) == "model_early" and rc.agreement(False, True) == "model_late"
+
+
+def test_phase_of_partitions_every_tick_once():
+    close, t30 = 60, 150
+    ph = [rc.phase_of(t, close, t30) for t in range(220)]
+    names = [rc.PHASES[k] for k in ph]
+    assert names[150] == "release" and names[143] == "release" and names[142] == "carry"
+    assert names[60] == "grasp" and names[53] == "grasp" and names[52] == "approach" and names[30] == "approach"
+    assert names[29] == "other" and names[68] == "carry" and names[200] == "other"
+    assert set(names) == set(rc.PHASES)
+    # with no release in the demo, the carry runs to the end
+    assert rc.PHASES[rc.phase_of(200, close, None)] == "carry"
+
+
+def test_close_tick_is_the_first_drop_10mm_below_the_widest():
+    g = np.r_[np.zeros(3), [0.05, 0.07, 0.09, 0.095, 0.09, 0.08, 0.05, 0.0]]
+    assert rc.close_tick(g) == 8       # 80 mm is the first value 10 mm below the 95 mm widest; 90 is only 5 below
