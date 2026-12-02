@@ -110,3 +110,30 @@ def test_calibration_credits_an_opening_to_the_chunk_that_planned_it(monkeypatch
     assert row["measure_vs_logged_mismatches"] == 0
     late_rows = [r for r in row["holding"] if r["seq"] in (101, 102, 103, 104)]
     assert late_rows and all(not r["plans_open"] and r["onset"] == 13 for r in late_rows)
+
+
+def test_plate_point_is_the_first_post_grasp_30mm_command_crossing():
+    g = np.r_[np.zeros(5), np.full(5, 0.08), np.full(10, 0.0), [0.025, 0.035, 0.06, 0.09]]   # open, grasp, release
+    eef = np.column_stack([np.arange(len(g)) * 10.0, -np.arange(len(g)) * 1.0, np.zeros(len(g))])
+    assert rc.plate_point(g, eef).tolist() == [210.0, -21.0]     # tick 21: the first command past 30 mm
+    assert rc.plate_point(np.zeros(10), eef[:10]) is None
+    small = np.r_[np.full(3, 0.08), np.zeros(5), [0.04, 0.05]]    # a 4 mm finger release still has a command crossing
+    assert rc.plate_point(small, eef[:10]).tolist() == [80.0, -8.0]
+
+
+def test_entry_index_is_the_first_request_inside_the_radius():
+    plate = np.array([250.0, -175.0])
+    xy = [[400.0, -175.0, 150.0], [300.0, -175.0, 140.0], [260.0, -170.0, 130.0], [250.0, -175.0, 120.0]]
+    assert rc.entry_index(xy, plate, 40.0) == 2
+    assert rc.entry_index(xy[:2], plate, 40.0) is None
+
+
+def test_bootstrap_paired_sign_and_interval():
+    a = [np.ones(16)] * 10
+    b = [np.zeros(16)] * 10
+    d = rc.bootstrap_paired(a, b, reps=200)
+    assert d["diff"] == 1.0 and d["lo"] == 1.0 and d["hi"] == 1.0
+    rng = np.random.default_rng(0)
+    a = [rng.random(16) < 0.5 for _ in range(10)]
+    d = rc.bootstrap_paired(a, a, reps=200)
+    assert d["diff"] == 0.0 and d["lo"] == 0.0 and d["hi"] == 0.0     # shared seeds: identical outcomes, no spread

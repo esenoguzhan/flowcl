@@ -283,6 +283,241 @@ def cmd_calibrate(args) -> int:
     return 0 if ok else 1
 
 
+# ---- replay (B) ----------------------------------------------------------------------------------------------
+
+PLATE_RADIUS_MM = 40.0
+EQUIVALENCE = 0.05                 # |paired model difference| below this is practically zero (the "states" reading)
+DEMO_SOURCE = Path("~/piper_datasets/new_grape").expanduser()
+
+
+def plate_point(command_m: np.ndarray, eef_mm: np.ndarray) -> np.ndarray | None:
+    """The end effector's x-y (mm) at the first command crossing of 30 mm after the grasp: the command was wider
+    than 60 mm, fell to 20 mm or below (the grasp), then rose past 30 mm. Independent of how far the fingers moved."""
+    g = np.asarray(command_m) * 1000.0
+    wide = np.where(g > 60.0)[0]
+    if not len(wide):
+        return None
+    shut = np.where(g[wide[0]:] <= 20.0)[0]
+    if not len(shut):
+        return None
+    s = wide[0] + shut[0]
+    up = np.where(g[s:] > 30.0)[0]
+    return np.asarray(eef_mm)[s + up[0], :2] if len(up) else None
+
+
+def entry_index(xy_mm: list, plate_mm: np.ndarray, radius_mm: float = PLATE_RADIUS_MM) -> int | None:
+    for i, xy in enumerate(xy_mm):
+        if np.hypot(*(np.asarray(xy[:2], np.float64) - plate_mm)) < radius_mm:
+            return i
+    return None
+
+
+def demo_plates(episodes) -> dict[int, list[float]]:
+    from flowcl.data.piper_adapter import _read_parquets
+    t = _read_parquets(sorted((DEMO_SOURCE / "data").glob("chunk-*/file-*.parquet")))
+    ep = np.asarray(t.column("episode_index").to_pylist())
+    act = np.asarray(t.column("action").to_pylist(), np.float64)
+    eef = np.asarray(t.column("observation.eef").to_pylist(), np.float64) * 1000.0
+    out = {}
+    for e in episodes:
+        m = ep == e
+        xy = plate_point(act[m, 6], eef[m])
+        if xy is None:
+            raise SystemExit(f"demo {e}: no post-grasp 30 mm command crossing")
+        out[int(e)] = [float(v) for v in xy]
+    return out
+
+
+def bootstrap_paired(a: list[np.ndarray], b: list[np.ndarray], reps: int = 4000, seed: int = 0) -> dict:
+    """Scene mean of mean(a) - mean(b), scenes weighted equally; a[i], b[i] are one scene's per-seed outcomes on
+    the same observation with shared seeds, so seeds are resampled jointly. 95 % percentile interval."""
+    rng = np.random.default_rng(seed)
+    a = [np.asarray(x, np.float64) for x in a]
+    b = [np.asarray(x, np.float64) for x in b]
+    point = float(np.mean([x.mean() - y.mean() for x, y in zip(a, b)]))
+    boots = []
+    for _ in range(reps):
+        sc = rng.integers(0, len(a), len(a))
+        d = []
+        for i in sc:
+            s = rng.integers(0, len(a[i]), len(a[i]))
+            d.append(a[i][s].mean() - b[i][s].mean())
+        boots.append(np.mean(d))
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return {"diff": point, "lo": float(lo), "hi": float(hi), "scenes": len(a)}
+
+
+def bootstrap_days(x: list[np.ndarray], y: list[np.ndarray], reps: int = 4000, seed: int = 1) -> dict:
+    """As bootstrap_paired, for one model on two days' observations of the same scenes (seeds resampled apart)."""
+    rng = np.random.default_rng(seed)
+    x = [np.asarray(v, np.float64) for v in x]
+    y = [np.asarray(v, np.float64) for v in y]
+    point = float(np.mean([u.mean() - v.mean() for u, v in zip(x, y)]))
+    boots = []
+    for _ in range(reps):
+        sc = rng.integers(0, len(x), len(x))
+        boots.append(np.mean([x[i][rng.integers(0, len(x[i]), len(x[i]))].mean()
+                              - y[i][rng.integers(0, len(y[i]), len(y[i]))].mean() for i in sc]))
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return {"diff": point, "lo": float(lo), "hi": float(hi), "scenes": len(x)}
+
+
+def score(svc, frames, state, chunk_range, threshold, seeds) -> dict:
+    import torch
+    opens, onsets = [], []
+    for s in seeds:
+        g = svc.sample(frames, state, torch.Generator().manual_seed(int(s)))[:, 6]
+        opens.append(bool(executed_max(g, *chunk_range) > threshold))
+        onsets.append(onset_tick(g, threshold))
+    return {"opens": opens, "onsets": onsets}
+
+
+def cmd_replay(args) -> int:
+    models = {"shift8": (SHIFT8_CKPT, None), "gpm": (GPM_CKPT, GRAPE_TASK)}
+    crfs = {name: served_requests(name)[1] for name in SETS}
+    if len(set(crfs.values())) != 1:
+        raise SystemExit(f"the two days ran with different video CRFs {crfs}")
+    crf = crfs["gpm"]
+    svcs = {m: service(ck, task, crf, args.device) for m, (ck, task) in models.items()}
+    seeds = list(range(args.seeds))
+    plates = demo_plates(sorted({json.loads((r / "meta.json").read_text())["initial_condition"]["episode_index"]
+                                 for name in SETS for r in select_runs(name)}))
+    days = {}
+    for day in ("gpm", "shift8"):                     # whose rollout the observations come from
+        served, _ = served_requests(day)
+        scenes = {}
+        for run in select_runs(day):
+            L = load_run(run)
+            k, used = L["ticks"], L["used"]
+            ep = L["meta"]["initial_condition"]["episode_index"]
+            h = hold(k["t"], k["gripper"])
+            end_t = h["open_t"] if h["open_t"] is not None else float(k["t"][-1])
+            holding = [(i, r) for i, r in enumerate(used)
+                       if h["close_t"] + 1.0 < r["t_obs"] < end_t and executed_range(k, i) is not None]
+            e = entry_index([r["end_pose"] for _, r in holding], np.asarray(plates[ep]))
+            scored = holding[e:] if e is not None else []
+            planning = [i for i, r in holding
+                        if np.nanmax(k["raw_target"][k["chunk"] == i, 6]) > h["threshold_m"]]
+            controls = []
+            if planning:
+                controls = [i for i in (planning[0], planning[0] + 1) if i < len(used) and executed_range(k, i)]
+            rows = []
+            position = {i: n for n, (i, _) in enumerate(scored)}   # 0 = the entry request
+            for i in sorted(set(position) | set(controls)):
+                r = used[i]
+                frames, state = request_inputs(svcs["gpm"], run, r, served)
+                rng = executed_range(k, i)
+                row = {"seq": r["seq"], "t_obs": r["t_obs"], "z_mm": float(r["end_pose"][2]),
+                       "xy_to_plate_mm": float(np.hypot(*(np.asarray(r["end_pose"][:2]) - plates[ep]))),
+                       "p": rng, "position": position.get(i),
+                       "control": ("planning" if i == planning[0] else "after_planning") if i in controls else None}
+                for m in models:
+                    row[m] = score(svcs[m], frames, state, rng, h["threshold_m"], seeds)
+                rows.append(row)
+            scenes[ep] = {"run": run.name, "held_mm": h["held_m"] * 1000.0, "threshold_mm": h["threshold_m"] * 1000.0,
+                          "open_t": h["open_t"], "close_t": h["close_t"], "plate_xy_mm": plates[ep],
+                          "entry_seq": scored[0][1]["seq"] if scored else None, "rows": rows}
+            ent = [x for x in rows if x["position"] == 0]
+            msg = " | ".join(f"{m} {np.mean(ent[0][m]['opens']):.2f}" for m in models) if ent else "no entry"
+            print(f"[replay] {day}-day {run.name[:6]} ep {ep:3d}: {len(rows):3d} requests scored, entry: {msg}",
+                  flush=True)
+        days[day] = scenes
+
+    summary = summarize_replay(days, models, args.positions)
+    out = ROOT / OUT_DIR / "release_replay.json"
+    out.write_text(json.dumps({"seeds": seeds, "plate_radius_mm": PLATE_RADIUS_MM, "video_crf": crf,
+                               "days": days, "summary": summary}, indent=1, default=float) + "\n")
+    print_summary(summary)
+    print(f"[replay] -> {out}")
+    if args.figure:
+        height_figure(days, models, ROOT / OUT_DIR / "release_vs_height.png")
+    return 0
+
+
+def summarize_replay(days: dict, models: dict, positions: int) -> dict:
+    s = {"entry": {}, "positions": {}, "onsets": {}, "controls": {}, "days": {}}
+    for day, scenes in days.items():
+        ent = {ep: next((r for r in sc["rows"] if r["position"] == 0), None) for ep, sc in scenes.items()}
+        ent = {ep: r for ep, r in ent.items() if r is not None}
+        s["entry"][day] = {
+            "per_scene": {ep: {m: float(np.mean(r[m]["opens"])) for m in models} for ep, r in ent.items()},
+            "gpm_minus_shift8": bootstrap_paired([ent[ep]["gpm"]["opens"] for ep in ent],
+                                                 [ent[ep]["shift8"]["opens"] for ep in ent])}
+        s["positions"][day] = {}
+        for k in range(positions):
+            at = [next((r for r in sc["rows"] if r["position"] == k), None) for sc in scenes.values()]
+            at = [r for r in at if r is not None]
+            s["positions"][day][k] = {"scenes": len(at), **{m: float(np.mean([np.mean(r[m]["opens"]) for r in at]))
+                                                            if at else None for m in models}}
+        s["onsets"][day] = {}
+        for m in models:
+            on = [o for sc in scenes.values() for r in sc["rows"] if r["position"] is not None
+                  for o in r[m]["onsets"] if o is not None]
+            s["onsets"][day][m] = {"n": len(on), "p25_p50_p75": [float(v) for v in np.percentile(on, [25, 50, 75])]
+                                   if on else None, "share_le_9": float(np.mean(np.asarray(on) <= 9)) if on else None}
+        s["controls"][day] = {ep: {r["control"]: {m: float(np.mean(r[m]["opens"])) for m in models}
+                                   for r in sc["rows"] if r["control"]} for ep, sc in scenes.items()}
+    common = sorted(set(s["entry"]["gpm"]["per_scene"]) & set(s["entry"]["shift8"]["per_scene"]))
+    for m in models:
+        ent = {day: {ep: next(r for r in days[day][ep]["rows"] if r["position"] == 0) for ep in common}
+               for day in days}
+        s["days"][m] = bootstrap_days([ent["shift8"][ep][m]["opens"] for ep in common],
+                                      [ent["gpm"][ep][m]["opens"] for ep in common])
+    d_g, d_s = s["entry"]["gpm"]["gpm_minus_shift8"], s["entry"]["shift8"]["gpm_minus_shift8"]
+    model_effect = d_g["hi"] < 0 and d_s["hi"] < 0
+    equivalent = all(-EQUIVALENCE < d["lo"] and d["hi"] < EQUIVALENCE for d in (d_g, d_s))
+    day_x = [s["days"][m] for m in models]
+    days_shift = all(d["lo"] > 0 for d in day_x) or all(d["hi"] < 0 for d in day_x)
+    s["reading"] = ("model effect" if model_effect else "states" if (equivalent and days_shift)
+                    else "inconclusive")
+    return s
+
+
+def print_summary(s: dict) -> None:
+    for day in ("gpm", "shift8"):
+        e = s["entry"][day]
+        d = e["gpm_minus_shift8"]
+        print(f"[replay] {day}-day entry, share of seeds that plan an executed opening (scene: shift8 / gpm):")
+        print("         " + "  ".join(f"{ep}: {v['shift8']:.2f}/{v['gpm']:.2f}" for ep, v in e["per_scene"].items()))
+        print(f"         gpm - shift8 = {d['diff']:+.3f} [{d['lo']:+.3f}, {d['hi']:+.3f}] over {d['scenes']} scenes")
+        print("         positions after entry: " + "  ".join(
+            f"{k}: n={v['scenes']} s8 {v['shift8']:.2f} gpm {v['gpm']:.2f}" for k, v in s["positions"][day].items()
+            if v["scenes"]))
+        print("         onset ticks p25/50/75: " + "  ".join(
+            f"{m} {v['p25_p50_p75']} (<=9: {v['share_le_9']:.2f}, n={v['n']})" for m, v in s["onsets"][day].items()
+            if v["n"]))
+    for m, d in s["days"].items():
+        print(f"[replay] {m}: shift8-day entry - gpm-day entry = {d['diff']:+.3f} [{d['lo']:+.3f}, {d['hi']:+.3f}]")
+    print(f"[replay] reading: {s['reading']}")
+
+
+def height_figure(days: dict, models: dict, path: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    fig, axes = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
+    bins = np.arange(100, 260, 10)
+    for ax, day in zip(axes, ("shift8", "gpm")):
+        for m, colour in zip(models, ("#4c72b0", "#dd8452")):
+            z = np.array([r["z_mm"] for sc in days[day].values() for r in sc["rows"] if r["position"] is not None])
+            v = np.array([np.mean(r[m]["opens"]) for sc in days[day].values() for r in sc["rows"]
+                          if r["position"] is not None])
+            idx = np.digitize(z, bins)
+            xs = [bins[i - 1] + 5 for i in np.unique(idx) if 0 < i < len(bins)]
+            ys = [v[idx == i].mean() for i in np.unique(idx) if 0 < i < len(bins)]
+            ns = [int((idx == i).sum()) for i in np.unique(idx) if 0 < i < len(bins)]
+            ax.plot(xs, ys, "o-", color=colour, label=m)
+            for x, y, n in zip(xs, ys, ns):
+                ax.annotate(str(n), (x, y), fontsize=7, xytext=(0, 4), textcoords="offset points", ha="center")
+        ax.set_title(f"observations from the {'30 Nov shift8' if day == 'shift8' else '2 Dec GPM'} runs")
+        ax.set_xlabel("gripper height z (mm), 10 mm bins (n = requests)")
+    axes[0].set_ylabel("share of seeds planning an executed opening")
+    axes[0].legend()
+    fig.tight_layout()
+    fig.savefig(path, dpi=120)
+    print(f"[replay] figure -> {path}")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -290,8 +525,13 @@ def main() -> None:
     c.add_argument("--device", default="cuda")
     c.add_argument("--tolerance", type=float, default=1e-3, help="max |reproduced - logged| chunk (rad, m)")
     c.add_argument("--no-reproduce", action="store_true", help="skip the GPU reproduction (log checks only)")
+    r = sub.add_parser("replay")
+    r.add_argument("--device", default="cuda")
+    r.add_argument("--seeds", type=int, default=16)
+    r.add_argument("--positions", type=int, default=5, help="requests after entry summarised by position")
+    r.add_argument("--figure", action="store_true")
     args = p.parse_args()
-    sys.exit({"calibrate": cmd_calibrate}[args.cmd](args))
+    sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay}[args.cmd](args))
 
 
 if __name__ == "__main__":
