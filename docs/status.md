@@ -198,10 +198,12 @@ changes.
       `serve_piper.py --task new_grape_plus_trim2_ho10_336`;
     - GPM against carrot alone on carrot's 10;
     - a same-scene instruction test with both objects in view and one start pose.
-  - **Arm, carrot alone, Wed 2 Dec 16:44–17:01** (`runs/2026-12-02_piper_carrot_alone_rollouts.md`): **10 of 10 placed**
-    on carrot's held-out scenes, first run per scene, checked from the logs and frames. Three releases (5, 60, 71)
-    opened only 44–64 mm, which the demos never do; the carrot fell in anyway. The user ran carrot alone on all ten
-    first, so GPM `stage1.pt` on the same ten comes next (blocked, not alternated).
+  - **Arm, carrot, Wed 2 Dec 16:44–17:30** (`runs/2026-12-02_piper_carrot_rollouts.md`): on carrot's 10 held-out
+    scenes, first run per scene, checked from the logs and frames, **carrot alone placed 10 of 10 and GPM `stage1.pt`
+    9 of 10**. GPM's miss (27) carried the carrot to the pot and held it there for 50 s without opening, like shift8's
+    grape on 69. Six of the 20 releases opened only partway (44–68 mm), which the demos never do; the carrot fell in
+    anyway. One discordant scene, within the prediction (2); the order was blocked (carrot alone first). Next: grape
+    retention on the arm (shift8 against GPM served with `--task`), then the same-scene instruction test.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
