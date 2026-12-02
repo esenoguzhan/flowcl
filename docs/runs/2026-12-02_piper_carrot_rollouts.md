@@ -169,10 +169,8 @@ One run per model per scene, no repeats. Every run ended "back at the start pose
 
 ## 7. Next
 
-1. **Grape retention (step 1):** shift8 `final.pt` and GPM `stage1.pt` on grape's 10 held-out layouts. GPM must be
-   served by hand: `serve_piper.py --task new_grape_plus_trim2_ho10_336` (the Policy tab cannot pass `--task`). The
-   plan, including whether shift8 runs again or 30 Nov's 9 of 10 stands as the reference, is still to be set. Watch
-   the first reach on 7, 16, 23 and 28 (offline, the relit plausible reach fell there) and the releases.
+1. **Grape retention (step 1): done the same evening,** `runs/2026-12-02_piper_grape_retention.md`. GPM placed 8 of 10
+   (shift8 on 30 Nov: 9 of 10), with slower and higher releases.
 2. **The same-scene instruction test (step 3)** after that.
 
 ## 8. Files

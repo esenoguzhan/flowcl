@@ -202,8 +202,17 @@ changes.
     scenes, first run per scene, checked from the logs and frames, **carrot alone placed 10 of 10 and GPM `stage1.pt`
     9 of 10**. GPM's miss (27) carried the carrot to the pot and held it there for 50 s without opening, like shift8's
     grape on 69. Six of the 20 releases opened only partway (44–68 mm), which the demos never do; the carrot fell in
-    anyway. One discordant scene, within the prediction (2); the order was blocked (carrot alone first). Next: grape
-    retention on the arm (shift8 against GPM served with `--task`), then the same-scene instruction test.
+    anyway. One discordant scene, within the prediction (2); the order was blocked (carrot alone first).
+  - **Arm, grape retention, Wed 2 Dec 17:41–17:54** (`runs/2026-12-02_piper_grape_retention.md`): GPM `stage1.pt`
+    served grape by hand (`--task`) on grape's 10 held-out scenes, against shift8's first runs of 30 Nov (the user ran
+    GPM only). **8 of 10 placed (shift8: 9 of 10)**, within the prediction (≥ 7). Reach and grasp unchanged; the
+    release changed:
+    - GPM waited 10–38 s at the plate on 3, 7 and 34 before placing, and held to the 60 s limit on 23 and 70. The
+      demos wait 1–4.5 s. This is the user's "slow" observation.
+    - It opened 11–21 mm higher than shift8 on all 7 scenes both released (z 124–152 against 106–119; sign test
+      p = 0.016).
+    - The offline checks saw none of this. Not separated from the day, and no seq_ft contrast.
+    - Next: the same-scene instruction test.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
