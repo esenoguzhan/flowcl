@@ -213,6 +213,15 @@ changes.
       p = 0.016).
     - The offline checks saw none of this. Not separated from the day, and no seq_ft contrast.
     - Next: the same-scene instruction test.
+  - **Release diagnosis, offline, Wed 2 Dec** (`runs/2026-12-02_piper_release_diag.md`):
+    - **The waits were a deferred release.** The planned opening started at ticks 9–15, past the executed ticks 1–8.
+      14 of the 17 logged releases came from an onset at tick 8 or 9.
+    - **But carrot did not make GPM hesitant.** On the same observations GPM plans its release earlier than shift8:
+      on demo frames 2.6 ticks earlier [−3.6, −1.6], and on 30 Nov observations it would have released on 23 and 69.
+    - **Both models hold on the 2 Dec observations,** at heights and plate offsets where the 30 Nov ones open.
+    - The GPM memory covered release inputs like every other phase, so the memory fixes are dropped. The fixed
+      primary reading was "inconclusive" (entry floor).
+    - Next: find what in the 2 Dec observations delays the opening (image/state swap, offline).
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
