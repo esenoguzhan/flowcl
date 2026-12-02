@@ -23,6 +23,9 @@ Subcommands:
     replay      both checkpoints on the same logged observations of both days, shared seeds (B)
     demos       both checkpoints on grape's held-out demos, scored against the demonstrator (A)
     memory      the stage-0 GPM memory rebuilt; release inputs against it, and carrot's change on them (C)
+    swap        which input of the 2 Dec observations delays the opening: front image, wrist image and state
+                swapped between nearest same-scene requests of the two days (full factorial), plus a global
+                colour transfer and a state split; the native requests gated against the replay
 
     uv run python scripts/hw/piper_release_check.py calibrate
 """
@@ -31,6 +34,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import itertools
 import json
 import math
 import sys
@@ -362,6 +366,19 @@ def bootstrap_days(x: list[np.ndarray], y: list[np.ndarray], reps: int = 4000, s
     return {"diff": point, "lo": float(lo), "hi": float(hi), "scenes": len(x)}
 
 
+def scene_requests(L: dict, plate_xy) -> dict:
+    """One run's grasp and hold, its holding requests (index, request) that were played, the post-entry ones (from
+    the first inside the plate region on), and the requests whose played target passed the opening threshold."""
+    k, used = L["ticks"], L["used"]
+    h = hold(k["t"], k["gripper"])
+    end_t = h["open_t"] if h["open_t"] is not None else float(k["t"][-1])
+    holding = [(i, r) for i, r in enumerate(used)
+               if h["close_t"] + 1.0 < r["t_obs"] < end_t and executed_range(k, i) is not None]
+    e = entry_index([r["end_pose"] for _, r in holding], np.asarray(plate_xy))
+    planning = [i for i, r in holding if np.nanmax(k["raw_target"][k["chunk"] == i, 6]) > h["threshold_m"]]
+    return {"hold": h, "holding": holding, "scored": holding[e:] if e is not None else [], "planning": planning}
+
+
 def score(svc, frames, state, chunk_range, threshold, seeds) -> dict:
     import torch
     opens, onsets = [], []
@@ -390,14 +407,8 @@ def cmd_replay(args) -> int:
             L = load_run(run)
             k, used = L["ticks"], L["used"]
             ep = L["meta"]["initial_condition"]["episode_index"]
-            h = hold(k["t"], k["gripper"])
-            end_t = h["open_t"] if h["open_t"] is not None else float(k["t"][-1])
-            holding = [(i, r) for i, r in enumerate(used)
-                       if h["close_t"] + 1.0 < r["t_obs"] < end_t and executed_range(k, i) is not None]
-            e = entry_index([r["end_pose"] for _, r in holding], np.asarray(plates[ep]))
-            scored = holding[e:] if e is not None else []
-            planning = [i for i, r in holding
-                        if np.nanmax(k["raw_target"][k["chunk"] == i, 6]) > h["threshold_m"]]
+            sr = scene_requests(L, plates[ep])
+            h, holding, scored, planning = sr["hold"], sr["holding"], sr["scored"], sr["planning"]
             controls = []
             if planning:
                 controls = [i for i in (planning[0], planning[0] + 1) if i < len(used) and executed_range(k, i)]
@@ -863,6 +874,591 @@ def cmd_memory(args) -> int:
     return 0 if not problems else 1
 
 
+# ---- swap: which input of the 2 Dec observations delays the opening ------------------------------------------
+#
+# The policy sees the front image, the wrist image and the state (6 joints + gripper width), one frame, no history.
+# Each 2 Dec holding request below SWAP_Z_MM (D, the anchor) is paired with the nearest 30 Nov request of the same
+# scene (N, the partner) by end-effector x, y, z, and both models are sampled on every combination of the two
+# requests' inputs, plus D images recoloured to N's LAB statistics and D states with one part from N. The secondary
+# set mirrors it from 30 Nov anchors. Positive contrasts always mean the 30 Nov input favours an executed opening.
+
+SWAP_Z_MM = 150.0
+NEAR_MM = 15.0
+NEAR_FAR_SCENES = (7, 23, 70)
+LEVEL_DAY = {"D": "gpm", "N": "shift8"}        # 2 Dec observations are GPM's runs, 30 Nov ones shift8's
+FACTORS = ("front", "wrist", "state")
+FACTORIAL = tuple("".join(c) for c in itertools.product("DN", repeat=3))   # (front, wrist, state)
+STATE_PARTS = {"j6": (5,), "gripper": (6,), "j1_5": (0, 1, 2, 3, 4)}
+CLASSES = ("executed", "late", "never", "early_only")
+SWAP_MODELS = ("gpm", "shift8")                 # GPM is read first (the larger gap); shift8 by the same rules
+BORDERLINE_M = 1e-5                             # replay-gate disagreements allowed only this close to the threshold
+
+
+def served_state(served: dict, run: Path, r: dict) -> np.ndarray:
+    hits = served.get((r["seq"], r["seed"]), [])
+    if len(hits) != 1:
+        raise SystemExit(f"{run.name} seq {r['seq']}: {len(hits)} server-log matches for (seq, seed)")
+    return np.asarray(hits[0]["state"], np.float32)
+
+
+def swap_requests(level: str, plates: dict) -> dict[int, list[dict]]:
+    """One day's post-entry holding requests below SWAP_Z_MM, per scene: the replay's selection, with the state the
+    server received, the logged executed p range and the run's threshold."""
+    day = LEVEL_DAY[level]
+    served, _ = served_requests(day)
+    out = {}
+    for run in select_runs(day):
+        L = load_run(run)
+        ep = int(L["meta"]["initial_condition"]["episode_index"])
+        sr = scene_requests(L, plates[ep])
+        h = sr["hold"]
+        reqs = []
+        for i, r in sr["scored"]:
+            if not float(r["end_pose"][2]) < SWAP_Z_MM:
+                continue
+            reqs.append({"level": level, "ep": ep, "run": run, "seq": int(r["seq"]), "seed": r["seed"],
+                         "key": f"{level}:{ep}:{r['seq']}", "end_pose": np.asarray(r["end_pose"], np.float64),
+                         "state": served_state(served, run, r), "p": executed_range(L["ticks"], i),
+                         "threshold_m": float(h["threshold_m"]), "held_m": float(h["held_m"])})
+        out[ep] = reqs
+    return out
+
+
+def nearest(xa, xb) -> tuple[np.ndarray, np.ndarray]:
+    """For each row of xa, the index of the nearest row of xb (Euclidean; the first on a tie) and its distance."""
+    xa, xb = np.asarray(xa, np.float64), np.asarray(xb, np.float64)
+    d = np.linalg.norm(xa[:, None, :] - xb[None, :, :], axis=2)
+    idx = d.argmin(axis=1)
+    return idx, d[np.arange(len(idx)), idx]
+
+
+def build_pairs(anchors: dict, partners: dict) -> list[dict]:
+    """Each anchor with the nearest partner of the same scene by end-effector x, y, z (mm); scenes without
+    requests on either side are left out."""
+    pairs = []
+    for ep in sorted(anchors):
+        A, B = anchors[ep], partners.get(ep, [])
+        if not A or not B:
+            continue
+        idx, dist = nearest([a["end_pose"][:3] for a in A], [b["end_pose"][:3] for b in B])
+        pairs += [{"ep": ep, "a": a, "b": B[j], "dist_mm": float(d)} for a, j, d in zip(A, idx, dist)]
+    return pairs
+
+
+def cell_keys(a: dict, b: dict) -> dict[str, tuple]:
+    """The inputs of every cell of one pair, as cache keys
+    (front source, front colour donor, wrist source, wrist colour donor, state source, state part, part donor)."""
+    if a["level"] == b["level"]:
+        raise ValueError("a pair needs one request of each day")
+    src = {a["level"]: a["key"], b["level"]: b["key"]}
+    out = {cell: (src[cell[0]], None, src[cell[1]], None, src[cell[2]], None, None) for cell in FACTORIAL}
+    ak, bk = a["key"], b["key"]
+    out["col_front"] = (ak, bk, ak, None, ak, None, None)
+    out["col_wrist"] = (ak, None, ak, bk, ak, None, None)
+    out["col_both"] = (ak, bk, ak, bk, ak, None, None)
+    for part in STATE_PARTS:
+        out[f"split_{part}"] = (ak, None, ak, None, ak, part, bk)
+    return out
+
+
+def native_key(r: dict) -> tuple:
+    return (r["key"], None, r["key"], None, r["key"], None, None)
+
+
+def compose_state(base: np.ndarray, donor: np.ndarray | None, part: str | None) -> np.ndarray:
+    out = np.array(base, np.float32, copy=True)
+    if part is not None:
+        idx = list(STATE_PARTS[part])
+        out[idx] = np.asarray(donor, np.float32)[idx]
+    return out
+
+
+# colour: Reinhard's transfer, per LAB channel, statistics over the pixels the policy sees
+
+def keep_mask(obs, camera: str, hw: tuple[int, int]) -> np.ndarray:
+    """True where the policy sees the recorded frame (outside the camera's mask polygons, inside its crop)."""
+    import cv2
+    keep = np.ones(hw, np.uint8)
+    for poly in obs.masks_for(camera):
+        cv2.fillPoly(keep, [np.asarray(poly, np.int32)], 0)
+    crop = obs.crop_for(camera)
+    if crop:
+        inside = np.zeros(hw, np.uint8)
+        cv2.fillPoly(inside, [np.asarray(crop, np.int32)], 1)
+        keep &= inside
+    return keep.astype(bool)
+
+
+def to_lab(rgb: np.ndarray) -> np.ndarray:
+    import cv2
+    return cv2.cvtColor(np.asarray(rgb, np.float32) / 255.0, cv2.COLOR_RGB2LAB)
+
+
+def from_lab(lab: np.ndarray) -> np.ndarray:
+    import cv2
+    rgb = cv2.cvtColor(np.asarray(lab, np.float32), cv2.COLOR_LAB2RGB)
+    return np.rint(np.clip(rgb, 0.0, 1.0) * 255.0).astype(np.uint8)
+
+
+def lab_moments(lab: np.ndarray, keep: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    px = np.asarray(lab, np.float64)[keep]
+    return px.mean(axis=0), px.std(axis=0)
+
+
+def transfer_moments(lab: np.ndarray, src: tuple, ref: tuple) -> np.ndarray:
+    """Every pixel's (x - mean_src) * std_ref / std_src + mean_ref, per channel."""
+    (ms, ss), (mr, sr) = src, ref
+    return (np.asarray(lab, np.float64) - ms) * (sr / np.maximum(ss, 1e-12)) + mr
+
+
+def recolour(rgb: np.ndarray, keep: np.ndarray, ref: tuple) -> np.ndarray:
+    """A uint8 frame with its seen pixels' LAB mean and std moved to ``ref``'s."""
+    lab = to_lab(rgb)
+    return from_lab(transfer_moments(lab, lab_moments(lab, keep), ref))
+
+
+# sampling and scoring
+
+def sample_seeds(svc, frames: dict, state: np.ndarray, seeds: list[int]) -> np.ndarray:
+    """(len(seeds), H) gripper targets (m) in one batch. Row k's noise is what ``Generator().manual_seed(seeds[k])``
+    gives a single request (draw_with_generator samples (1, H, D) on the CPU), so it equals ``svc.sample`` per seed
+    up to batched arithmetic."""
+    import torch
+    n = len(seeds)
+    H, D = svc.spec.action.chunk_horizon, svc.spec.d_action
+    noise = torch.cat([torch.randn((1, H, D), generator=torch.Generator().manual_seed(int(s))) for s in seeds])
+    batch = {"images": {c: torch.from_numpy(np.ascontiguousarray(frames[c])[None]).to(svc.device).repeat(n, 1, 1, 1)
+                        for c in svc.spec.cameras},
+             "state": torch.from_numpy(svc.stats.normalize_state(np.repeat(np.asarray(state, np.float32)[None], n, 0)))
+             .to(svc.device),
+             "language": [svc.task.language] * n}
+    with svc.lock, torch.no_grad():
+        chunk = svc.policy.sample(batch, noise=noise.to(svc.device))
+        if svc.device.type == "cuda":
+            torch.cuda.synchronize(svc.device)
+    return svc.stats.denormalize_action(chunk.float().cpu().numpy())[..., 6]
+
+
+def sample_unbatched(svc, frames: dict, state: np.ndarray, seeds: list[int]) -> np.ndarray:
+    import torch
+    return np.stack([svc.sample(frames, state, torch.Generator().manual_seed(int(s)))[:, 6] for s in seeds])
+
+
+def classify(g: np.ndarray, threshold: float, p_range) -> tuple[float, int]:
+    """(the executed maximum, the class index in CLASSES): executed = passes the threshold within the executed
+    interval; late = passes it only later in the plan; never = not within the 16 ticks; early_only = only at tick 0
+    (before the executed interval)."""
+    em = executed_max(g, *p_range)
+    if em > threshold:
+        return em, 0
+    on = onset_tick(g, threshold)
+    if on is None:
+        return em, 2
+    return em, 1 if on >= 1 else 3
+
+
+# statistics
+
+def scene_matrix(pair_scene: np.ndarray, values: np.ndarray, scenes: list) -> np.ndarray:
+    """(scenes, seeds): per scene and seed, the mean over that scene's pairs."""
+    return np.stack([np.asarray(values, np.float64)[pair_scene == s].mean(axis=0) for s in scenes])
+
+
+def make_draws(n_scenes: int, n_seeds: int, reps: int = 4000, seed: int = 2) -> tuple[np.ndarray, np.ndarray]:
+    """One set of bootstrap draws shared by every contrast: scenes with replacement, and within each drawn scene
+    the seeds with replacement (cells share seeds, so the draw pairs them)."""
+    rng = np.random.default_rng(seed)
+    return rng.integers(0, n_scenes, (reps, n_scenes)), rng.integers(0, n_seeds, (reps, n_scenes, n_seeds))
+
+
+def bootstrap_contrast(V: np.ndarray, draws) -> dict:
+    """Mean over scenes of the per-scene mean over seeds of V (scenes, seeds), with a 95 % percentile interval.
+    ``bootstrap_paired`` is the case V = a - b with draws of its own."""
+    V = np.asarray(V, np.float64)
+    sc, sd = draws
+    boots = V[sc[..., None], sd].mean(axis=(1, 2))
+    lo, hi = np.percentile(boots, [2.5, 97.5])
+    return {"diff": float(V.mean()), "lo": float(lo), "hi": float(hi), "scenes": int(V.shape[0])}
+
+
+def _cell_with(levels: dict) -> str:
+    return "".join(levels.get(f, "D") for f in FACTORS)
+
+
+def _sign(cell: str, factors) -> int:
+    out = 1
+    for f in factors:
+        out *= 1 if cell[FACTORS.index(f)] == "N" else -1
+    return out
+
+
+def swap_contrasts(anchor_level: str) -> dict[str, dict[str, float]]:
+    """Every contrast as {cell: coefficient}; positive = the 30 Nov input favours an executed opening.
+
+    G      O(NNN) - O(DDD)
+    R_F    a factor (or two, R_F+F') from N into DDD          (the add direction; read on the primary set)
+    K_F    a factor (or two) from D into NNN, as O(NNN) - O(.) (the removal direction; read on the secondary set)
+    M_F    main effect: (1/4) sum over cells of x_F O, x = +1 for N, -1 for D
+    I_...  interactions: (1/4) sum of the product of the x's times O
+    C_cam  colour: the anchor's images recoloured to the partner's statistics, against the anchor's native cell
+    S_part one part of the state from the partner, against the native cell
+    and the half tests X - 0.5 Y that the readings use."""
+    c = {"G": {"NNN": 1.0, "DDD": -1.0}}
+    groups = [(f,) for f in FACTORS] + list(itertools.combinations(FACTORS, 2))
+    for grp in groups:
+        name = "+".join(grp)
+        c[f"R_{name}"] = {_cell_with({f: "N" for f in grp}): 1.0, "DDD": -1.0}
+        c[f"K_{name}"] = {"NNN": 1.0, "".join("D" if f in grp else "N" for f in FACTORS): -1.0}
+    for f in FACTORS:
+        c[f"M_{f}"] = {cell: _sign(cell, (f,)) / 4.0 for cell in FACTORIAL}
+    for grp in list(itertools.combinations(FACTORS, 2)) + [FACTORS]:
+        c["I_" + "x".join(grp)] = {cell: _sign(cell, grp) / 4.0 for cell in FACTORIAL}
+    native = anchor_level * 3
+    sign = 1.0 if anchor_level == "D" else -1.0
+    for cam in ("front", "wrist", "both"):
+        c[f"C_{cam}"] = {f"col_{cam}": sign, native: -sign}
+    for part in STATE_PARTS:
+        c[f"S_{part}"] = {f"split_{part}": sign, native: -sign}
+    X = "R" if anchor_level == "D" else "K"
+    for grp in groups:
+        name = "+".join(grp)
+        c[f"{X}_{name}-0.5G"] = combine(c[f"{X}_{name}"], c["G"], -0.5)
+    for cam, single in (("front", "front"), ("wrist", "wrist"), ("both", "front+wrist")):
+        c[f"C_{cam}-0.5{X}"] = combine(c[f"C_{cam}"], c[f"{X}_{single}"], -0.5)
+    for part in STATE_PARTS:
+        c[f"S_{part}-0.5{X}_state"] = combine(c[f"S_{part}"], c[f"{X}_state"], -0.5)
+    return c
+
+
+def combine(a: dict, b: dict, w: float) -> dict:
+    out = dict(a)
+    for k, v in b.items():
+        out[k] = out.get(k, 0.0) + w * v
+    return out
+
+
+def apply_combo(O: dict, combo: dict) -> np.ndarray:
+    return sum(coef * np.asarray(O[cell], np.float64) for cell, coef in combo.items())
+
+
+def _label(est: dict, half: str | None, name: str) -> str:
+    if half is not None and est[half]["lo"] > 0:
+        return "restores at least half"
+    if est[name]["lo"] > 0:
+        return "restores some"
+    if est[name]["hi"] < 0:
+        return "opposes"
+    return "no"
+
+
+def swap_readings(est: dict, anchor_level: str) -> dict:
+    """The fixed readings from the contrasts' estimates ({diff, lo, hi}); see the plan of 2 Dec."""
+    X = "R" if anchor_level == "D" else "K"
+    out = {"direction": "add N into D" if anchor_level == "D" else "remove N from N (put D in)"}
+    g = est["G"]
+    if g["lo"] > 0:
+        out["gap"] = "gap"
+    else:
+        out["gap"] = "matched gap reversed" if g["hi"] < 0 else "matched gap unresolved"
+        return out
+    out["single"] = {f: _label(est, f"{X}_{f}-0.5G", f"{X}_{f}") for f in FACTORS}
+    half = [f for f in FACTORS if out["single"][f] == "restores at least half"]
+    out["two_factor"] = {"+".join(p): _label(est, f"{X}_{'+'.join(p)}-0.5G", f"{X}_{'+'.join(p)}")
+                         for p in itertools.combinations(FACTORS, 2)}
+    if half:
+        out["headline"] = "single: " + " and ".join(half)
+    else:
+        two = [p for p, v in out["two_factor"].items() if v == "restores at least half"]
+        out["headline"] = ("two factors: " + ", ".join(two)) if two else "only the full observation"
+    out["colour"] = {}
+    for cam, single in (("front", "front"), ("wrist", "wrist"), ("both", "front+wrist")):
+        if est[f"{X}_{single}"]["lo"] > 0:
+            lab = _label(est, f"C_{cam}-0.5{X}", f"C_{cam}")
+            out["colour"][cam] = {"restores at least half": "global colour restores at least half",
+                                  "restores some": "global colour restores some",
+                                  "opposes": "global colour opposes",
+                                  "no": "not explained by global colour"}[lab]
+        else:
+            out["colour"][cam] = "not read (the camera swap is not clearly positive)"
+    if est[f"{X}_state"]["lo"] > 0:
+        out["state_parts"] = {p: _label(est, f"S_{p}-0.5{X}_state", f"S_{p}") for p in STATE_PARTS}
+    else:
+        out["state_parts"] = "not read (the state swap is not clearly positive)"
+    return out
+
+
+def transitions(native_cls: np.ndarray, cell_cls: np.ndarray, pair_scene: np.ndarray, scenes: list) -> dict:
+    """Scene-weighted shares of (native class -> cell class) over pairs and seeds, and the two transitions that
+    answer the delay question: late -> executed (of native late) and executed -> late (of native executed)."""
+    n = len(CLASSES)
+    mats, l2e, e2l = [], [], []
+    for s in scenes:
+        a, b = native_cls[pair_scene == s].ravel(), cell_cls[pair_scene == s].ravel()
+        m = np.zeros((n, n))
+        np.add.at(m, (a, b), 1.0)
+        mats.append(m / max(len(a), 1))
+        if (a == 1).any():
+            l2e.append(float(np.mean(b[a == 1] == 0)))
+        if (a == 0).any():
+            e2l.append(float(np.mean(b[a == 0] == 1)))
+    return {"matrix": np.mean(mats, axis=0).round(4).tolist(), "classes": list(CLASSES),
+            "late_to_executed": float(np.mean(l2e)) if l2e else None, "late_scenes": len(l2e),
+            "executed_to_late": float(np.mean(e2l)) if e2l else None, "executed_scenes": len(e2l)}
+
+
+def cmd_swap(args) -> int:
+    import time
+    from flowcl.deploy.piper_server import decode_frame, video_roundtrip
+    from flowcl.data.images import policy_frame
+    from flowcl.data.piper_adapter import RECORDED_HW
+
+    models = {"gpm": (GPM_CKPT, GRAPE_TASK), "shift8": (SHIFT8_CKPT, None)}
+    crfs = {name: served_requests(name)[1] for name in SETS}
+    if len(set(crfs.values())) != 1:
+        raise SystemExit(f"the two days ran with different video CRFs {crfs}")
+    crf = crfs["gpm"]
+    svcs = {m: service(ck, task, crf, args.device) for m, (ck, task) in models.items()}
+    spec = svcs["gpm"].spec
+    if svcs["shift8"].spec.to_dict()["observation"] != spec.to_dict()["observation"]:
+        raise SystemExit("the two checkpoints see the cameras differently; frames cannot be shared")
+    seeds = list(range(args.seeds))
+    draw = sample_unbatched if args.unbatched else sample_seeds
+
+    plates = demo_plates(sorted({json.loads((r / "meta.json").read_text())["initial_condition"]["episode_index"]
+                                 for name in SETS for r in select_runs(name)}))
+    reqs_by_level = {lv: swap_requests(lv, plates) for lv in ("D", "N")}
+    if args.scenes:
+        reqs_by_level = {lv: {ep: v for ep, v in d.items() if ep in args.scenes} for lv, d in reqs_by_level.items()}
+    sets = {}
+    if args.set in ("primary", "both"):
+        sets["primary"] = {"anchor": "D", "pairs": build_pairs(reqs_by_level["D"], reqs_by_level["N"])}
+    if args.set in ("secondary", "both"):
+        sets["secondary"] = {"anchor": "N", "pairs": build_pairs(reqs_by_level["N"], reqs_by_level["D"])}
+    reqs = {r["key"]: r for d in reqs_by_level.values() for v in d.values() for r in v}
+    for name, s in sets.items():
+        print(f"[swap] {name}: {len(s['pairs'])} pairs in {len({p['ep'] for p in s['pairs']})} scenes, distance "
+              f"p50 {np.median([p['dist_mm'] for p in s['pairs']]):.1f} mm", flush=True)
+
+    keep = {c: keep_mask(spec.observation, c, RECORDED_HW) for c in spec.cameras}
+    raw_cache, mom_cache, pf_cache = {}, {}, {}
+
+    def raw(key, cam):
+        if (key, cam) not in raw_cache:
+            r = reqs[key]
+            data = base64.b64encode((r["run"] / "frames" / f"{r['seq']}_{cam}.jpg").read_bytes()).decode("ascii")
+            raw_cache[(key, cam)] = decode_frame(data, cam)
+        return raw_cache[(key, cam)]
+
+    def moments(key, cam):
+        if (key, cam) not in mom_cache:
+            mom_cache[(key, cam)] = lab_moments(to_lab(raw(key, cam)), keep[cam])
+        return mom_cache[(key, cam)]
+
+    def frame(key, cam, donor):
+        if (key, cam, donor) not in pf_cache:
+            rgb = raw(key, cam) if donor is None else recolour(raw(key, cam), keep[cam], moments(donor, cam))
+            if crf is not None:
+                rgb = video_roundtrip(rgb, crf)
+            pf_cache[(key, cam, donor)] = policy_frame(rgb, cam, spec)
+        return pf_cache[(key, cam, donor)]
+
+    def inputs(key):
+        f, fd, w, wd, s, part, donor = key
+        state = compose_state(reqs[s]["state"], None if donor is None else reqs[donor]["state"], part)
+        return {"front": frame(f, "front", fd), "wrist": frame(w, "wrist", wd)}, state
+
+    # batched against per-seed sampling, once per model, before anything is counted
+    first = next(iter(sets.values()))["pairs"][0]["a"]
+    fr, st = inputs(native_key(first))
+    batch_check = {m: float(np.abs(sample_seeds(svcs[m], fr, st, seeds) - sample_unbatched(svcs[m], fr, st, seeds)).max())
+                   for m in SWAP_MODELS}
+    print(f"[swap] batched vs per-seed sampling, max |difference| (m): {batch_check}", flush=True)
+    if not args.unbatched and max(batch_check.values()) > 1e-4:
+        raise SystemExit("batched sampling departs from per-seed sampling; rerun with --unbatched")
+
+    # every distinct input, sampled once per model
+    unique = []
+    for s in sets.values():
+        for p in s["pairs"]:
+            p["cells"] = cell_keys(p["a"], p["b"])
+            unique += list(p["cells"].values())
+    natives = {native_key(r) for s in sets.values() for p in s["pairs"] for r in (p["a"], p["b"])}
+    unique = list(dict.fromkeys(unique + sorted(natives, key=str)))
+    traces = {m: {} for m in SWAP_MODELS}
+    t0 = time.time()
+    for n, key in enumerate(unique, 1):
+        fr, st = inputs(key)
+        for m in SWAP_MODELS:
+            traces[m][key] = draw(svcs[m], fr, st, seeds).astype(np.float64)
+        if n % 200 == 0 or n == len(unique):
+            el = time.time() - t0
+            print(f"[swap] sampled {n}/{len(unique)} inputs, {el / 60:.1f} min, eta {el / n * (len(unique) - n) / 60:.1f}"
+                  f" min", flush=True)
+        if n % 500 == 0:
+            raw_cache.clear()
+
+    # the replay gate: every native request, its own p range and threshold, against release_replay.json
+    rep = json.loads((ROOT / OUT_DIR / "release_replay.json").read_text())
+    rows = {(day, int(ep), int(r["seq"])): (sc, r) for day, scenes in rep["days"].items()
+            for ep, sc in scenes.items() for r in sc["rows"]}
+    gate = {"requests": 0, "compared": 0, "borderline": 0, "mismatches": [], "p_or_threshold_differs": []}
+    for key in sorted(natives, key=str):
+        r = reqs[key[0]]
+        sc, row = rows[(LEVEL_DAY[r["level"]], r["ep"], r["seq"])]
+        gate["requests"] += 1
+        if (np.abs(np.asarray(row["p"]) - np.asarray(r["p"])).max() > 1e-9
+                or abs(sc["threshold_mm"] / 1000.0 - r["threshold_m"]) > 1e-9):
+            gate["p_or_threshold_differs"].append(r["key"])
+        for m in SWAP_MODELS:
+            ref = row[m]["opens"][:len(seeds)]
+            for k_, g in enumerate(traces[m][key]):
+                em = executed_max(g, *r["p"])
+                gate["compared"] += 1
+                if bool(em > r["threshold_m"]) != bool(ref[k_]):
+                    if abs(em - r["threshold_m"]) <= BORDERLINE_M:
+                        gate["borderline"] += 1
+                    else:
+                        gate["mismatches"].append([r["key"], m, k_, em, r["threshold_m"]])
+    gate["pass"] = not gate["mismatches"] and not gate["p_or_threshold_differs"]
+    print(f"[swap] replay gate: {gate['requests']} native requests, {gate['compared']} samples, "
+          f"{len(gate['mismatches'])} mismatches, {gate['borderline']} borderline, "
+          f"{len(gate['p_or_threshold_differs'])} p/threshold differences -> {'PASS' if gate['pass'] else 'FAIL'}",
+          flush=True)
+
+    # scoring and readings
+    out = {"seeds": seeds, "video_crf": crf, "reps": args.reps, "batched": not args.unbatched,
+           "batch_check_max_abs_m": batch_check, "gate": gate, "p_executed": P_EXECUTED, "sets": {}}
+    for name, s in sets.items():
+        pairs, anchor = s["pairs"], s["anchor"]
+        native = anchor * 3
+        cells = list(pairs[0]["cells"])
+        scenes = sorted({p["ep"] for p in pairs})
+        pair_scene = np.array([p["ep"] for p in pairs])
+        draws = make_draws(len(scenes), len(seeds), args.reps)
+        contrasts = swap_contrasts(anchor)
+        res = {"anchor": anchor, "scenes": scenes, "models": {}}
+        for m in SWAP_MODELS:
+            ex = {c: np.zeros((len(pairs), len(seeds))) for c in cells}
+            cl = {c: np.zeros((len(pairs), len(seeds)), int) for c in cells}
+            rel = {c: np.zeros((len(pairs), len(seeds)), bool) for c in cells}
+            alt = {c: np.zeros((len(pairs), len(seeds)), bool) for c in cells}
+            for i, p in enumerate(pairs):
+                thr, thr_b = p["a"]["threshold_m"], p["b"]["threshold_m"]
+                for c, key in p["cells"].items():
+                    supplied = float(inputs_state_width(key, reqs))
+                    for k_, g in enumerate(traces[m][key]):
+                        em, cls = classify(g, thr, P_EXECUTED)
+                        ex[c][i, k_], cl[c][i, k_] = em, cls
+                        rel[c][i, k_] = em > supplied + OPEN_MARGIN_M
+                        alt[c][i, k_] = em > thr_b
+            O = {c: scene_matrix(pair_scene, cl[c] == 0, scenes) for c in cells}
+            O_alt = {c: scene_matrix(pair_scene, alt[c], scenes) for c in cells}
+            est = {k: bootstrap_contrast(apply_combo(O, v), draws) for k, v in contrasts.items()}
+            X = "R" if anchor == "D" else "K"
+            sens_names = ["G"] + [k for k in contrasts if k.startswith(f"{X}_") and "-" not in k]
+            sens = {k: bootstrap_contrast(apply_combo(O_alt, contrasts[k]), draws) for k in sens_names}
+            readings = swap_readings(est, anchor)
+            trans = {c: transitions(cl[native], cl[c], pair_scene, scenes) for c in cells if c != native}
+            diag = {c: {"absolute_open": float(scene_matrix(pair_scene, cl[c] == 0, scenes).mean()),
+                        "relative_open": float(scene_matrix(pair_scene, rel[c], scenes).mean()),
+                        "disagree": float(scene_matrix(pair_scene, (cl[c] == 0) != rel[c], scenes).mean()),
+                        "peak_minus_supplied_mm_p50": float(np.median(ex[c] - np.array(
+                            [inputs_state_width(p["cells"][c], reqs) for p in pairs])[:, None]) * 1000.0)}
+                    for c in cells}
+            per_scene = {}
+            for j, ep in enumerate(scenes):
+                sel = [p for p in pairs if p["ep"] == ep]
+                per_scene[ep] = {
+                    "pairs": len(sel), "unique_partners": len({p["b"]["key"] for p in sel}),
+                    "dist_mm_p50": float(np.median([p["dist_mm"] for p in sel])),
+                    "dz_mm_p50": float(np.median([p["b"]["end_pose"][2] - p["a"]["end_pose"][2] for p in sel])),
+                    "abs_dj6_rad_p50": float(np.median([abs(p["b"]["state"][5] - p["a"]["state"][5]) for p in sel])),
+                    "dgripper_mm_p50": float(np.median([(p["b"]["state"][6] - p["a"]["state"][6]) * 1000.0
+                                                        for p in sel])),
+                    "cells": {c: float(O[c][j].mean()) for c in cells},
+                    "contrasts": {k: float(apply_combo(O, contrasts[k])[j].mean()) for k in sens_names}}
+            near_far = {}
+            if anchor == "D":
+                for ep in NEAR_FAR_SCENES:
+                    if ep not in scenes:
+                        continue
+                    for side, test in (("near", lambda d: d <= NEAR_MM), ("far", lambda d: d > NEAR_MM)):
+                        idx = [i for i, p in enumerate(pairs) if p["ep"] == ep and test(p["dist_mm"])]
+                        if not idx:
+                            continue
+                        Oi = {c: (cl[c][idx] == 0).mean(axis=0)[None] for c in cells}
+                        near_far.setdefault(ep, {})[side] = {
+                            "pairs": len(idx), **{k: float(apply_combo(Oi, contrasts[k]).mean()) for k in sens_names}}
+            res["models"][m] = {"estimates": est, "readings": readings, "sensitivity_partner_threshold": sens,
+                                "transitions": trans, "gripper_diagnostic": diag, "per_scene": per_scene,
+                                "near_far": near_far, "cells": {c: float(O[c].mean()) for c in cells}}
+            print_swap(name, m, est, readings, trans, X)
+        res["pairs"] = [{"ep": p["ep"], "anchor": p["a"]["key"], "partner": p["b"]["key"], "dist_mm": p["dist_mm"],
+                         "d_xyz_mm": (p["b"]["end_pose"][:3] - p["a"]["end_pose"][:3]).round(2).tolist(),
+                         "d_j6_rad": float(p["b"]["state"][5] - p["a"]["state"][5]),
+                         "d_gripper_mm": float((p["b"]["state"][6] - p["a"]["state"][6]) * 1000.0),
+                         "lab": {who: {c: [round(float(v), 3) for v in moments(p[who]["key"], c)[0]]
+                                       for c in spec.cameras} for who in ("a", "b")}}
+                        for p in pairs]
+        out["sets"][name] = res
+
+    tag = (f"_scenes{'-'.join(map(str, args.scenes))}" if args.scenes else "") + \
+          (f"_seeds{args.seeds}" if args.seeds != 16 else "")
+    path = ROOT / OUT_DIR / f"release_swap{tag}.json"
+    path.write_text(json.dumps(out, indent=1, default=_json_default) + "\n")
+    keys = {m: list(traces[m]) for m in SWAP_MODELS}
+    np.savez_compressed(ROOT / OUT_DIR / f"release_swap_gripper{tag}.npz",
+                        keys=np.array([json.dumps(k) for k in keys["gpm"]]),
+                        **{m: np.stack([traces[m][k] for k in keys["gpm"]]) for m in SWAP_MODELS})
+    print(f"[swap] -> {path}")
+    return 0 if gate["pass"] else 1
+
+
+def inputs_state_width(key: tuple, reqs: dict) -> float:
+    """The gripper width the cell gave the policy (m)."""
+    _, _, _, _, s, part, donor = key
+    return float(compose_state(reqs[s]["state"], None if donor is None else reqs[donor]["state"], part)[6])
+
+
+def _json_default(o):
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, np.ndarray):
+        return o.tolist()
+    if isinstance(o, Path):
+        return str(o)
+    raise TypeError(type(o))
+
+
+def print_swap(name: str, m: str, est: dict, readings: dict, trans: dict, X: str) -> None:
+    def f(k):
+        e = est[k]
+        return f"{e['diff']:+.3f} [{e['lo']:+.3f}, {e['hi']:+.3f}]"
+    print(f"[swap] {name} / {m}: G {f('G')} -> {readings['gap']}", flush=True)
+    if readings["gap"] != "gap":
+        return
+    for fac in FACTORS:
+        print(f"[swap]   {X}_{fac} {f(f'{X}_{fac}')}  (- 0.5 G: {f(f'{X}_{fac}-0.5G')})  {readings['single'][fac]};"
+              f"  M_{fac} {f(f'M_{fac}')}")
+    for pair, lab in readings["two_factor"].items():
+        print(f"[swap]   {X}_{pair} {f(f'{X}_{pair}')}  {lab}")
+    print(f"[swap]   headline: {readings['headline']}")
+    for cam, lab in readings["colour"].items():
+        print(f"[swap]   colour {cam}: C {f(f'C_{cam}')}  {lab}")
+    if isinstance(readings["state_parts"], dict):
+        for part, lab in readings["state_parts"].items():
+            print(f"[swap]   state part {part}: S {f(f'S_{part}')}  {lab}")
+    else:
+        print(f"[swap]   state parts: {readings['state_parts']}")
+    for c in ("NDD", "DND", "DDN", "NND") if X == "R" else ("DNN", "NDN", "NND", "DDN"):
+        t = trans.get(c)
+        if t:
+            print(f"[swap]   transitions to {c}: late->executed {t['late_to_executed']} ({t['late_scenes']} scenes), "
+                  f"executed->late {t['executed_to_late']} ({t['executed_scenes']} scenes)")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -880,9 +1476,16 @@ def main() -> None:
     d.add_argument("--seeds", type=int, default=16)
     m = sub.add_parser("memory")
     m.add_argument("--device", default="cuda")
+    s = sub.add_parser("swap")
+    s.add_argument("--device", default="cuda")
+    s.add_argument("--seeds", type=int, default=16)
+    s.add_argument("--scenes", type=int, nargs="*", default=None, help="restrict to these scenes (smoke)")
+    s.add_argument("--set", choices=("primary", "secondary", "both"), default="both")
+    s.add_argument("--reps", type=int, default=4000)
+    s.add_argument("--unbatched", action="store_true", help="one sample call per seed (as the replay)")
     args = p.parse_args()
     sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay, "demos": cmd_demos,
-              "memory": cmd_memory}[args.cmd](args))
+              "memory": cmd_memory, "swap": cmd_swap}[args.cmd](args))
 
 
 if __name__ == "__main__":

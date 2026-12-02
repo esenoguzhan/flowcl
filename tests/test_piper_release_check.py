@@ -162,3 +162,223 @@ def test_phase_of_partitions_every_tick_once():
 def test_close_tick_is_the_first_drop_10mm_below_the_widest():
     g = np.r_[np.zeros(3), [0.05, 0.07, 0.09, 0.095, 0.09, 0.08, 0.05, 0.0]]
     assert rc.close_tick(g) == 8       # 80 mm is the first value 10 mm below the 95 mm widest; 90 is only 5 below
+
+
+# ---- swap -----------------------------------------------------------------------------------------------------
+
+def _req(level, ep, seq, xyz, state=None, thr=0.059):
+    return {"level": level, "ep": ep, "seq": seq, "key": f"{level}:{ep}:{seq}",
+            "end_pose": np.r_[np.asarray(xyz, float), [180.0, 60.0, 180.0]],
+            "state": np.asarray(state if state is not None else np.arange(7) / 10.0, np.float32),
+            "p": (0.97, 8.9), "threshold_m": thr, "held_m": thr - 0.010}
+
+
+def test_swap_requests_keep_post_entry_holding_requests_below_150mm(monkeypatch):
+    monkeypatch.setattr(rc, "first_close", lambda g_mm: 0)
+    monkeypatch.setattr(rc, "held_width", lambda g_mm, t, i: 49.0)
+    low = np.zeros((H, 7))
+    t_obs = [0.0] + [1.2 + 8 / 15 * i for i in range(6)]
+    chunks = [low] * 7
+    run = make_run(chunks, t_obs, simulate(chunks, t_obs))
+    poses = [(100, 0, 220), (100, 0, 200), (30, 0, 180), (10, 0, 160), (5, 0, 140), (0, 0, 120), (0, 0, 149.9)]
+    for r, xyz in zip(run["used"], poses):
+        r["end_pose"] = [*xyz, 180.0, 60.0, 180.0]
+    served = {(r["seq"], r["seed"]): [{"state": [r["seq"] / 1000.0] * 7}] for r in run["used"]}
+    monkeypatch.setattr(rc, "served_requests", lambda day: (served, 30))
+    monkeypatch.setattr(rc, "select_runs", lambda day: [run["run"]])
+    monkeypatch.setattr(rc, "load_run", lambda path: run)
+    out = rc.swap_requests("D", {7: [0.0, 0.0]})
+    # holding = seq 101-106 (after close + 1 s); entry at 102 (30 mm from the plate); 102 and 103 are not below 150 mm
+    assert [r["seq"] for r in out[7]] == [104, 105, 106]
+    r = out[7][0]
+    assert r["key"] == "D:7:104" and r["state"][0] == pytest.approx(0.104) and r["threshold_m"] == pytest.approx(0.059)
+    assert r["p"] is not None and r["p"][0] < r["p"][1]
+
+
+def test_pairs_take_the_nearest_partner_within_the_same_scene_only():
+    anchors = {1: [_req("D", 1, 10, (0, 0, 0)), _req("D", 1, 11, (10, 0, 0))], 2: [_req("D", 2, 12, (0, 0, 0))],
+               4: [_req("D", 4, 13, (0, 0, 0))]}
+    partners = {1: [_req("N", 1, 20, (9, 0, 0)), _req("N", 1, 21, (100, 0, 0))], 2: [_req("N", 2, 22, (50, 0, 0))],
+                3: [_req("N", 3, 23, (0, 0, 0))]}
+    pairs = rc.build_pairs(anchors, partners)
+    got = [(p["a"]["seq"], p["b"]["seq"], round(p["dist_mm"], 6)) for p in pairs]
+    assert got == [(10, 20, 9.0), (11, 20, 1.0), (12, 22, 50.0)]     # scene 2's partner is far but the only one
+    # the secondary set mirrors it: 30 Nov anchors, nearest 2 Dec partner
+    back = rc.build_pairs(partners, anchors)
+    assert [(p["a"]["seq"], p["b"]["seq"]) for p in back] == [(20, 11), (21, 11), (22, 12)]
+
+
+def test_cell_keys_share_the_partner_native_cell_and_keep_donors_apart():
+    a1, a2 = _req("D", 1, 10, (0, 0, 0)), _req("D", 1, 11, (1, 0, 0))
+    b, b2 = _req("N", 1, 20, (0, 0, 0)), _req("N", 1, 21, (0, 0, 0))
+    c1, c2, c3 = rc.cell_keys(a1, b), rc.cell_keys(a2, b), rc.cell_keys(a1, b2)
+    assert set(c1) == set(rc.FACTORIAL) | {"col_front", "col_wrist", "col_both", "split_j6", "split_gripper", "split_j1_5"}
+    assert c1["NNN"] == c2["NNN"] == rc.native_key(b)               # sampled once per partner
+    assert c1["DDD"] == rc.native_key(a1)
+    assert all(c1[c] != c2[c] for c in c1 if c != "NNN")             # anything with the anchor in it is the anchor's
+    assert c1["NDD"] == (b["key"], None, a1["key"], None, a1["key"], None, None)
+    assert c1["col_front"] != c3["col_front"] and c1["split_j6"] != c3["split_j6"]   # different donors
+    assert c1["DDD"] == c3["DDD"]
+    with pytest.raises(ValueError):
+        rc.cell_keys(a1, a2)
+
+
+def test_compose_state_takes_only_the_named_part():
+    base, donor = np.arange(7, dtype=np.float32), np.arange(10, 17, dtype=np.float32)
+    assert rc.compose_state(base, donor, "j6").tolist() == [0, 1, 2, 3, 4, 15, 6]
+    assert rc.compose_state(base, donor, "gripper").tolist() == [0, 1, 2, 3, 4, 5, 16]
+    assert rc.compose_state(base, donor, "j1_5").tolist() == [10, 11, 12, 13, 14, 5, 6]
+    assert rc.compose_state(base, None, None).tolist() == base.tolist()
+
+
+def _table(fn, extra=0.0, scenes=3, seeds=4):
+    O = {c: np.full((scenes, seeds), fn(c)) for c in rc.FACTORIAL}
+    for c in ("col_front", "col_wrist", "col_both", "split_j6", "split_gripper", "split_j1_5"):
+        O[c] = np.full((scenes, seeds), extra)
+    return O
+
+
+def test_factorial_contrasts_recover_known_effects():
+    def fn(c):
+        f, w, s = (x == "N" for x in c)
+        return 0.1 + 0.2 * f + 0.1 * w + 0.3 * s + 0.2 * (f and w)
+    O = _table(fn)
+    v = {k: float(rc.apply_combo(O, combo).mean()) for k, combo in rc.swap_contrasts("D").items()}
+    assert v["G"] == pytest.approx(0.8)
+    assert v["R_front"] == pytest.approx(0.2) and v["R_wrist"] == pytest.approx(0.1) and v["R_state"] == pytest.approx(0.3)
+    assert v["R_front+wrist"] == pytest.approx(0.5)
+    assert v["K_front"] == pytest.approx(0.4)                       # removing front from NNN also loses the interaction
+    assert v["M_front"] == pytest.approx(0.3)                       # 0.2 + 0.2 averaged over the wrist levels
+    assert v["I_frontxwrist"] == pytest.approx(0.1)                 # (1/4) sum of x_f x_w O: half the coefficient
+    assert v["I_frontxstate"] == pytest.approx(0.0) and v["I_frontxwristxstate"] == pytest.approx(0.0)
+    assert v["R_front-0.5G"] == pytest.approx(0.2 - 0.4)
+
+
+def test_readings_name_the_combination_when_no_single_swap_restores():
+    # GPT's case: the policy opens only when both cameras come from 30 Nov
+    O = _table(lambda c: float(c[0] == "N" and c[1] == "N"))
+    contrasts = rc.swap_contrasts("D")
+    draws = rc.make_draws(3, 4, reps=50)
+    est = {k: rc.bootstrap_contrast(rc.apply_combo(O, v), draws) for k, v in contrasts.items()}
+    assert est["M_front"]["diff"] == pytest.approx(0.5) and est["R_front"]["diff"] == 0.0
+    r = rc.swap_readings(est, "D")
+    assert r["gap"] == "gap"
+    assert r["single"] == {"front": "no", "wrist": "no", "state": "no"}
+    assert r["two_factor"]["front+wrist"] == "restores at least half"
+    assert r["headline"] == "two factors: front+wrist"
+    assert r["colour"]["front"].startswith("not read")                  # the front swap alone restores nothing
+    assert r["colour"]["both"] == "not explained by global colour"     # both cameras restore; recolouring them does not
+    assert r["state_parts"].startswith("not read")
+
+
+def _est(**over):
+    base = {k: {"diff": 0.0, "lo": -0.1, "hi": 0.1} for k in rc.swap_contrasts("D")}
+    base["G"] = {"diff": 0.5, "lo": 0.3, "hi": 0.7}
+    for k, v in over.items():
+        base[k.replace("__", "-").replace("_plus_", "+")] = {"diff": (v[0] + v[1]) / 2, "lo": v[0], "hi": v[1]}
+    return base
+
+
+def test_reading_rules():
+    assert rc.swap_readings(_est(G=(-0.1, 0.4)), "D") == {"direction": "add N into D", "gap": "matched gap unresolved"}
+    assert rc.swap_readings(_est(G=(-0.4, -0.1)), "D")["gap"] == "matched gap reversed"
+    r = rc.swap_readings(_est(R_state=(0.3, 0.6), **{"R_state__0.5G": (0.05, 0.3), "R_front": (0.02, 0.2),
+                                                     "R_wrist": (-0.3, -0.05)}), "D")
+    assert r["single"] == {"front": "restores some", "wrist": "opposes", "state": "restores at least half"}
+    assert r["headline"] == "single: state"
+    assert r["colour"]["front"] == "not explained by global colour"            # R_front positive, C spans 0
+    assert r["colour"]["wrist"].startswith("not read")
+    assert r["state_parts"] == {"j6": "no", "gripper": "no", "j1_5": "no"}
+    r = rc.swap_readings(_est(R_front=(0.2, 0.5), C_front=(0.15, 0.4), **{"C_front__0.5R": (0.01, 0.2)}), "D")
+    assert r["colour"]["front"] == "global colour restores at least half"
+    r = rc.swap_readings(_est(R_front=(0.2, 0.5), C_front=(0.01, 0.1), **{"C_front__0.5R": (-0.2, -0.01)}), "D")
+    assert r["colour"]["front"] == "global colour restores some"
+    r = rc.swap_readings(_est(), "D")
+    assert r["headline"] == "only the full observation"
+    # the secondary set reads the removal contrasts
+    est = {k: {"diff": 0.0, "lo": -0.1, "hi": 0.1} for k in rc.swap_contrasts("N")}
+    est["G"] = {"diff": 0.5, "lo": 0.3, "hi": 0.7}
+    est["K_wrist"] = {"diff": 0.4, "lo": 0.3, "hi": 0.5}
+    est["K_wrist-0.5G"] = {"diff": 0.15, "lo": 0.05, "hi": 0.25}
+    r = rc.swap_readings(est, "N")
+    assert r["single"]["wrist"] == "restores at least half" and r["direction"].startswith("remove")
+
+
+def test_bootstrap_contrast_pairs_cells_through_shared_draws():
+    rng = np.random.default_rng(0)
+    A = (rng.random((9, 16)) < 0.4).astype(float)
+    draws = rc.make_draws(9, 16, reps=300)
+    d = rc.bootstrap_contrast(A - A, draws)
+    assert d["diff"] == 0.0 and d["lo"] == 0.0 and d["hi"] == 0.0
+    d = rc.bootstrap_contrast((A + 0.25) - A, draws)                  # a constant shift: no spread
+    assert d["lo"] == pytest.approx(0.25) and d["hi"] == pytest.approx(0.25)
+    B = (rng.random((9, 16)) < 0.6).astype(float)
+    assert rc.bootstrap_contrast(B - 0.5 * A, draws)["diff"] == pytest.approx(B.mean() - 0.5 * A.mean())
+
+
+def test_colour_transfer_moments_exact_in_float_and_masked_pixels_ignored():
+    rng = np.random.default_rng(1)
+    lab = rng.normal([50, 5, -10], [12, 6, 8], size=(20, 30, 3))
+    keep = np.ones((20, 30), bool)
+    keep[:5, :8] = False
+    ref = (np.array([60.0, -3.0, 4.0]), np.array([8.0, 3.0, 5.0]))
+    out = rc.transfer_moments(lab, rc.lab_moments(lab, keep), ref)
+    m, s = rc.lab_moments(out, keep)
+    assert np.allclose(m, ref[0], atol=1e-9) and np.allclose(s, ref[1], atol=1e-9)
+    lab2 = lab.copy()
+    lab2[~keep] = 1000.0                                              # masked pixels do not enter the statistics
+    out2 = rc.transfer_moments(lab2, rc.lab_moments(lab2, keep), ref)
+    assert np.allclose(out2[keep], out[keep])
+
+
+def test_colour_transfer_uint8_and_video_within_tolerance():
+    yy, xx = np.mgrid[0:64, 0:96]
+    src = np.stack([70 + xx, 80 + yy, 90 + (xx + yy) // 2], axis=-1).astype(np.uint8)
+    ref_rgb = np.stack([120 + yy // 2, 100 + xx // 3, 70 + yy // 3], axis=-1).astype(np.uint8)
+    keep = np.ones((64, 96), bool)
+    keep[:10, :10] = False
+    ref = rc.lab_moments(rc.to_lab(ref_rgb), keep)
+    out = rc.recolour(src, keep, ref)
+    m, s = rc.lab_moments(rc.to_lab(out), keep)
+    assert np.abs(m - ref[0]).max() < 0.5 and np.abs(s - ref[1]).max() < 0.5      # uint8 rounding, no clipping
+    pytest.importorskip("av")
+    from flowcl.deploy.piper_server import video_roundtrip
+    m2, s2 = rc.lab_moments(rc.to_lab(video_roundtrip(out, 30)), keep)
+    assert np.abs(m2 - ref[0]).max() < 2.0 and np.abs(s2 - ref[1]).max() < 2.0    # the served CRF's round trip
+
+
+def test_keep_mask_excludes_the_mask_polygon():
+    class Obs:
+        def masks_for(self, camera):
+            return [[[0, 0], [10, 0], [10, 10], [0, 10]]] if camera == "front" else []
+
+        def crop_for(self, camera):
+            return None
+    k = rc.keep_mask(Obs(), "front", (20, 30))
+    assert not k[5, 5] and k[15, 20] and k.sum() < 20 * 30
+    assert rc.keep_mask(Obs(), "wrist", (20, 30)).all()
+
+
+def test_classify_executed_late_never():
+    thr = 0.059
+    g = np.zeros(H)
+    g[3:] = 0.09
+    assert rc.classify(g, thr, (0.97, 8.9))[1] == 0
+    g = np.zeros(H)
+    g[12:] = 0.09
+    assert rc.classify(g, thr, (0.97, 8.9))[1] == 1
+    assert rc.classify(np.zeros(H), thr, (0.97, 8.9))[1] == 2
+    g = np.zeros(H)
+    g[0] = 0.09                                                       # only before the executed interval
+    assert rc.classify(g, thr, (0.97, 8.9))[1] == 3
+
+
+def test_transitions_late_to_executed_share_by_scene():
+    native = np.array([[1, 1], [1, 0], [2, 2]])                      # pairs x seeds
+    cell = np.array([[0, 1], [0, 1], [2, 0]])
+    scene = np.array([1, 1, 2])
+    t = rc.transitions(native, cell, scene, [1, 2])
+    assert t["late_to_executed"] == pytest.approx(2 / 3)              # scene 1: 2 of 3 late moved; scene 2 has none
+    assert t["late_scenes"] == 1
+    assert t["executed_to_late"] == pytest.approx(1.0) and t["executed_scenes"] == 1
+    assert np.isclose(np.sum(t["matrix"]), 1.0)
