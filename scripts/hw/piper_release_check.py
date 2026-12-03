@@ -1459,6 +1459,144 @@ def print_swap(name: str, m: str, est: dict, readings: dict, trans: dict, X: str
                   f"executed->late {t['executed_to_late']} ({t['executed_scenes']} scenes)")
 
 
+# ---- pair: GPM before and after the third task (planned 3 Dec 2026) -----------------------------------------------
+
+CARROT_TASK = "carrot_pot_trim2_ho10_336"
+PAIR_STAGE2 = "results/piper_cl/piper_grape_carrot_sausage__gpm_projected_adam_e99__seed0/checkpoints/stage2.pt"
+PAIR_MODELS = ("stage1", "stage2")
+
+
+def pair_summary(cls_a: np.ndarray, cls_b: np.ndarray, scene: np.ndarray, scenes: list, reps: int = 4000) -> dict:
+    """stage1 (a) against stage2 (b) on the same inputs and seeds: (requests, seeds) class indices into CLASSES.
+
+    Scene-weighted class shares per model; paired over scenes and seeds (one shared draw): the executed share
+    stage2 - stage1, and late -> never minus never -> late; the transition table a -> b. The reading fixed in the plan
+    (descriptive, for the arm session): sausage made the deferral worse if the executed difference's interval lies
+    below 0, or the late -> never excess's interval above 0."""
+    draws = make_draws(len(scenes), cls_a.shape[1], reps)
+    out = {"shares": {}, "paired": {}}
+    for name, C in (("stage1", cls_a), ("stage2", cls_b)):
+        out["shares"][name] = {c: float(scene_matrix(scene, (C == i).astype(float), scenes).mean())
+                               for i, c in enumerate(CLASSES)}
+    exe = (cls_b == 0).astype(float) - (cls_a == 0).astype(float)
+    l2n = ((cls_a == 1) & (cls_b == 2)).astype(float) - ((cls_a == 2) & (cls_b == 1)).astype(float)
+    out["paired"]["executed_stage2_minus_stage1"] = bootstrap_contrast(scene_matrix(scene, exe, scenes), draws)
+    out["paired"]["late_to_never_minus_never_to_late"] = bootstrap_contrast(scene_matrix(scene, l2n, scenes), draws)
+    out["transitions"] = transitions(cls_a, cls_b, scene, scenes)
+    worse = (out["paired"]["executed_stage2_minus_stage1"]["hi"] < 0
+             or out["paired"]["late_to_never_minus_never_to_late"]["lo"] > 0)
+    out["reading"] = "deferral worse after sausage" if worse else "not worse"
+    return out
+
+
+def pair_logged(svcs: dict, seeds: list[int], reps: int) -> dict:
+    """Grape's logged arm observations of both days (the replay's selection below SWAP_Z_MM), both checkpoints."""
+    plates = demo_plates(sorted({json.loads((r / "meta.json").read_text())["initial_condition"]["episode_index"]
+                                 for name in SETS for r in select_runs(name)}))
+    out = {}
+    for level, day in (("D", "2026-12-02"), ("N", "2026-11-30")):
+        reqs = swap_requests(level, plates)
+        scenes = sorted(ep for ep, rs in reqs.items() if rs)
+        cls = {m: [] for m in PAIR_MODELS}
+        scene = []
+        for ep in scenes:
+            for r in reqs[ep]:
+                images = {c: base64.b64encode((r["run"] / "frames" / f"{r['seq']}_{c}.jpg").read_bytes()).decode("ascii")
+                          for c in svcs["stage1"].spec.cameras}
+                frames = svcs["stage1"].policy_inputs(images)
+                for m in PAIR_MODELS:
+                    G = sample_unbatched(svcs[m], frames, r["state"], seeds)
+                    cls[m].append([classify(g, r["threshold_m"], r["p"])[1] for g in G])
+                scene.append(ep)
+            print(f"[pair] {day} scene {ep:3d}: {len(reqs[ep])} requests", flush=True)
+        out[day] = {"requests": len(scene), "scenes": scenes,
+                    **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes, reps)}
+    return out
+
+
+def pair_demos(loaded: dict, task_name: str, n_seeds: int, device) -> dict:
+    """One task's held-out demos, open loop: the 15 ticks before the recorded 30 mm opening command, both checkpoints,
+    the same noise per seed. Per (tick, seed) the timing class against the demo's held + 10 mm over the executed
+    interval, and the initiation error (predicted 30 mm crossing - recorded, ticks; no crossing counts at 16)."""
+    import torch
+    from flowcl.data.dataset import ChunkedActionDataset, collate_chunks
+    from flowcl.data.piper_adapter import iter_cache_episodes
+    from flowcl.data.piper_tasks import cache_path, get_task
+    from flowcl.train.trainer import move_batch
+
+    task = get_task(task_name)
+    spec = loaded["stage1"].spec
+    episodes = list(iter_cache_episodes(cache_path(task.name), spec,
+                                        episode_indices=list(range(task.n_train, task.n_episodes))))
+    H, D = spec.action.chunk_horizon, spec.d_action
+    noise = torch.stack([torch.randn((H, D), generator=torch.Generator().manual_seed(s)) for s in range(n_seeds)])
+    cls = {m: [] for m in PAIR_MODELS}
+    err = {m: [] for m in PAIR_MODELS}
+    scene, skipped = [], []
+    for ep in episodes:
+        raw_ep = int(ep.meta["raw_episode_index"])
+        cmd, meas = ep.action[:, 6], ep.state[:, 6]
+        h = hold(np.arange(len(cmd)) / RATE_HZ, meas)
+        t30 = release_tick(cmd)
+        if h is None or t30 is None:
+            skipped.append(raw_ep)
+            continue
+        window = [s for s in range(t30 - 15, t30) if s >= 0]
+        for m in PAIR_MODELS:
+            L = loaded[m]
+            ds = ChunkedActionDataset([ep], spec, L.stats, horizon=H)
+            e_rows = []
+            for s in window:
+                with torch.no_grad():
+                    batch = collate_chunks([ds[s]] * n_seeds)
+                    chunk = L.policy.sample(move_batch(batch, device), noise=noise.to(device)).float().cpu().numpy()
+                g = L.stats.denormalize_action(chunk)[..., 6]
+                cls[m].append([classify(g[k], h["threshold_m"], P_EXECUTED)[1] for k in range(n_seeds)])
+                e_rows.append([(H if onset_tick(g[k], 0.030) is None else onset_tick(g[k], 0.030)) - (t30 - s)
+                               for k in range(n_seeds)])
+            err[m].append(np.asarray(e_rows, np.float64).mean(0))
+        scene += [raw_ep] * len(window)
+        print(f"[pair] {task_name} demo {raw_ep}: {len(window)} ticks", flush=True)
+    scenes = sorted(set(scene))
+    out = {"demos": scenes, "skipped": skipped,
+           **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes)}
+    out["initiation_stage2_minus_stage1"] = bootstrap_paired(err["stage2"], err["stage1"]) if scenes else None
+    return out
+
+
+def cmd_pair(args) -> int:
+    import torch
+    from flowcl.train.checkpoint import load_checkpoint
+
+    crfs = {name: served_requests(name)[1] for name in SETS}
+    if len(set(crfs.values())) != 1:
+        raise SystemExit(f"the two days ran with different video CRFs {crfs}")
+    crf = crfs["gpm"]
+    ckpts = {"stage1": GPM_CKPT, "stage2": str(args.stage2)}
+    svcs = {m: service(ck, GRAPE_TASK, crf, args.device) for m, ck in ckpts.items()}
+    seeds = list(range(args.seeds))
+    result = {"checkpoints": ckpts, "seeds": args.seeds, "classes": list(CLASSES), "p_executed": P_EXECUTED,
+              "logged_grape": pair_logged(svcs, seeds, args.reps)}
+    del svcs
+    device = torch.device(args.device)
+    loaded = {m: load_checkpoint(ROOT / ck, device=device) for m, ck in ckpts.items()}
+    result["demos"] = {t: pair_demos(loaded, t, args.seeds, device) for t in (GRAPE_TASK, CARROT_TASK)}
+    for day, r in result["logged_grape"].items():
+        e = r["paired"]["executed_stage2_minus_stage1"]
+        print(f"[pair] grape {day}: executed stage1 {r['shares']['stage1']['executed']:.3f} stage2 "
+              f"{r['shares']['stage2']['executed']:.3f}, diff {e['diff']:+.3f} [{e['lo']:+.3f}, {e['hi']:+.3f}] -> "
+              f"{r['reading']}", flush=True)
+    for t, r in result["demos"].items():
+        i = r["initiation_stage2_minus_stage1"]
+        init = "n/a" if i is None else f"{i['diff']:+.2f} [{i['lo']:+.2f}, {i['hi']:+.2f}]"
+        print(f"[pair] {t} demos: {r['reading']}; initiation stage2 - stage1 {init} ticks", flush=True)
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, indent=1, default=_json_default) + "\n")
+    print(f"[pair] -> {out}")
+    return 0
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -1483,9 +1621,15 @@ def main() -> None:
     s.add_argument("--set", choices=("primary", "secondary", "both"), default="both")
     s.add_argument("--reps", type=int, default=4000)
     s.add_argument("--unbatched", action="store_true", help="one sample call per seed (as the replay)")
+    q = sub.add_parser("pair")
+    q.add_argument("--device", default="cuda")
+    q.add_argument("--seeds", type=int, default=16)
+    q.add_argument("--reps", type=int, default=4000)
+    q.add_argument("--stage2", type=Path, default=Path(PAIR_STAGE2))
+    q.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay, "demos": cmd_demos,
-              "memory": cmd_memory, "swap": cmd_swap}[args.cmd](args))
+              "memory": cmd_memory, "swap": cmd_swap, "pair": cmd_pair}[args.cmd](args))
 
 
 if __name__ == "__main__":

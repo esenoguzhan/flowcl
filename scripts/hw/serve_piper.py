@@ -53,6 +53,29 @@ def trained_n_demos(checkpoint: Path, task_key: str | None = None) -> int | None
     return (conf.get("data") or {}).get("n_demos")
 
 
+GPU_LOCK = Path("results") / "gpu_window" / "gpu.lock"
+
+
+def take_gpu_lock(path: Path | None = None):
+    """The exclusive GPU lock that GPU windows and smokes hold (scripts/lib_window.sh): serving on a GPU that trains
+    risks Xid 8. Returns the open lock file (kept open while serving; the kernel releases it on exit), or exits with a
+    message when a window or smoke holds it."""
+    import fcntl
+
+    path = path or repo_root() / GPU_LOCK
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle = open(path, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        active = path.parent / "ACTIVE"
+        detail = active.read_text().strip().replace("\n", ", ") if active.is_file() else "no ACTIVE file"
+        handle.close()
+        raise SystemExit(f"[serve_piper] the GPU is in use by a training window or smoke ({detail}); stop it first, "
+                         "or pass --force to serve anyway (Xid 8 risk)")
+    return handle
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--checkpoint", type=Path, required=True)
@@ -73,7 +96,14 @@ def main() -> None:
     parser.add_argument("--fixed-noise", type=int, default=None, metavar="SEED",
                         help="Sample every request with this one noise seed, ignoring the request's (a variant, "
                              "reported apart from zero-shot runs; default: per-request noise).")
+    parser.add_argument("--force", action="store_true",
+                        help="Serve even while a GPU window or smoke holds the GPU lock (logged; Xid 8 risk).")
     args = parser.parse_args()
+    lock = None
+    if args.force:
+        print("[serve_piper] --force: the GPU lock is not taken", flush=True)
+    elif args.device != "cpu":
+        lock = take_gpu_lock()
 
     task_key = None if args.task is None else f"piper/{args.task}"
     n_demos = args.n_demos if args.n_demos is not None else trained_n_demos(args.checkpoint, task_key)
@@ -104,6 +134,8 @@ def main() -> None:
         pass
     finally:
         server.server_close()
+        if lock is not None:
+            lock.close()
 
 
 if __name__ == "__main__":

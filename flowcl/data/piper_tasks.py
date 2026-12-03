@@ -166,6 +166,27 @@ CARROT_POT = PiperSource(
     held_out=(5, 16, 27, 38, 49, 60, 71, 82, 93, 104),
 )
 CARROT_POT_LANG = "pick up the carrot and put it in the pot"
+# The third task (F2), recorded Thu 3 Dec 2026 to 18:59, labelled 'put the sausage in the pan and cover it with the lid': 126
+# demos on new_grape's white table with its front-camera pose (agilex_piper_table2_336). The sausage is picked and put in a
+# small steel pan (not the carrot pot, though it looks alike), then the pan's own lid is picked by its knob and put on.
+# Checked from the actions and the front video (3 Dec): every kept demo holds the sausage (38-39 mm) once, then the knob
+# (20 mm), releases it, and starts and ends within 0.03 rad of episode 0's start pose; the videos hold exactly their rows;
+# the camera stays within the range of episodes 0-81. Wrong ends, left out: 28 (grasped the lid first and went home
+# holding it), 41 (placed the lid, then re-grasped it and carried it home).
+# The operator's hand passes the front mask's slanted edge, >= 10 px in >= 7 frames (each one viewed), in 15 demos: 20, 21,
+# 40, 65, 76, 78 (3 Dec, first check) and 82, 83, 93, 94, 100, 102, 107, 115, 121 (second check). They are never trained on.
+# The user's choice (3 Dec, before any training): 10 of them are the held-out set, whose scenes place the objects for every
+# arm test (the hand in their frames does not matter there), and all 109 clean demos train. The leaks come with far-right
+# reaches (sausage y median -256 mm, against -56 mm in the clean demos), so the 5 with the sausage farthest right (82, 83,
+# 94, 100, 121; y -269 to -309 mm) are left out, the rule fixed before training. The held-out scenes still lean right
+# (sausage y -250 to -127 mm, one at +76 mm).
+SAUSAGE_PAN_LID = PiperSource(
+    folder="sausage_pan_lid",
+    sha256="aafbe21f5b13bae1fdccac7ac9380225491a61a36b35a3c10b2ba7c38d2a81ff",
+    exclude=(28, 41, 82, 83, 94, 100, 121),
+    held_out=(20, 21, 40, 65, 76, 78, 93, 102, 107, 115),
+)
+SAUSAGE_PAN_LID_LANG = "put the sausage in the pan and cover it with the lid"
 
 
 def _sized_crop(name: str, language: str, sources: tuple[PiperSource, ...], n_episodes: int, size: int,
@@ -373,6 +394,22 @@ TASKS: dict[str, PiperTask] = {
             notes="carrot_pot at 336 x 336 on the second table, masked where the operator and the leader arm are. Each "
                   "demo starts as the reach begins and ends as the arm reaches home. 10 demos held out (every 11th "
                   "from 5) for unseen scenes; episode 83 left out (its videos hold 28 frames more than its rows).",
+            embodiment="agilex_piper_table2_336",
+            trim_start_rad=TRIM_START_RAD,
+            trim_end_rad=TRIM_END_RAD,
+        ),
+        # The third task with the same recipe, 10 demos held out. Trained alone, and as the third task after grape and
+        # carrot (configs/curriculum/piper_grape_carrot_sausage.yaml).
+        PiperTask(
+            name="sausage_pan_lid_trim2_ho10_336",
+            language=SAUSAGE_PAN_LID_LANG,
+            sources=(SAUSAGE_PAN_LID,),
+            n_episodes=119,
+            holdout=10,
+            notes="sausage_pan_lid at 336 x 336 on the second table, masked where the operator and the leader arm are. "
+                  "Each demo starts as the reach begins and ends as the arm reaches home. 10 demos held out for unseen "
+                  "scenes: demos whose frames show the operator's hand past the mask (never trained on), the 5 farthest "
+                  "right of 15 left out; 2 left out for a wrong end. All 109 clean demos train.",
             embodiment="agilex_piper_table2_336",
             trim_start_rad=TRIM_START_RAD,
             trim_end_rad=TRIM_END_RAD,

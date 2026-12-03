@@ -1,0 +1,27 @@
+# Piper, three tasks on the second table (3 Dec 2026): grape, then carrot, then the sausage-pan-lid task.
+#
+# Stages 0-1 are piper_grape_carrot's, unchanged, so its runs resume here at stage 2 (run_continual --resume-run
+# results/piper_cl/piper_grape_carrot__<method>__seed0 --start-stage 2): the weights and frozen stats of stage 1, the
+# method's state (GPM: grape's and carrot's memories) and the seed namespace piper_grape_carrot__seq_ft__seed0. Stage 2
+# trains the sausage task on its 109 clean demos for 2 x the recipe's steps (2 x 36,200 = 72,400: 45,000 x 43,840 /
+# 28,710 = 68,700 is shift8's ~100 passes, rounded to a whole multiple of carrot's stage). Its 10 held-out demos
+# (registry sausage_pan_lid_trim2_ho10_336) are never trained on. No simulator: --no-eval, judged by the offline checks
+# and on the arm.
+name: piper_grape_carrot_sausage
+
+description: >
+  Three tasks from the same home pose on the same table: a purple grape onto a blue plate, a carrot
+  into a steel pot, then a sausage into a small steel pan, covered with the pan's lid (two steps).
+
+expectation: >
+  Plain fine-tuning should overwrite grape and carrot; GPM should keep them while learning the
+  sausage task in what is left of the free subspace, at some cost to it against a sausage-only policy.
+
+tasks:
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+  - task_key: piper/carrot_pot_trim2_ho10_336
+    n_demos: 103
+  - task_key: piper/sausage_pan_lid_trim2_ho10_336
+    n_demos: 109
+    steps_factor: 2

@@ -1,0 +1,23 @@
+# Eight-task strict sequence reports for E3 on env B (ThinkStation-2, torch 2.9.1+cu128; written Thu 3 Dec 2026).
+#
+# E3 trains every arm on this machine: a 4-task seq_hetero run in results/envB/, resumed at stage 4 into seq_hetero_t8
+# (scripts/queue_e3.sh). Its reports run each arm against the seq_ft resume of the same seed,
+# results/envB/seq_hetero_t8__seq_ft__seed<S>. Same criteria as configs/analysis/sequence_report_envb.yaml (margin 15 pp,
+# thresholds derived from the reference's own diagonal, recorded with its result.json SHA-256), keyed by the 8-task
+# reference's directory name, as flowcl/experiments/t8_smoke.py built them in code for the 17 Nov smoke.
+#
+# These reports are the structural gate only: provenance, resume chain, namespace, identity, memory chaining. E3's
+# readings are configs/analysis/main_eval.yaml's, committed before any E3 result is opened.
+criteria:
+  margin_pp: 15
+  expected_thresholds_by_reference:
+    seq_hetero_t8__seq_ft__seed0:
+      mode: derived
+      margin: 0.15
+    seq_hetero_t8__seq_ft__seed1:
+      mode: derived
+      margin: 0.15
+    seq_hetero_t8__seq_ft__seed2:
+      mode: derived
+      margin: 0.15
+  fallback_tasks: [2, 3]
