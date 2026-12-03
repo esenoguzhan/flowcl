@@ -57,11 +57,34 @@ def verdict(full: dict) -> dict:
             "reason": full.get("reason")}
 
 
+# A method artifact records the run that wrote it, and a run's id names its curriculum: S's (seq_hetero__...) and C's
+# (seq_hetero_t8__...) memories of task 3 differ in that label by design. Exempted after the first smoke (4 Dec 00:27),
+# where it was the only difference (the bases bitwise equal); nothing else is exempted.
+RUN_ID_LABELS = {".meta.method_run_id"}
+
+
+def exempt_run_id(full: dict, a: Path, b: Path) -> dict:
+    """Re-judge failed .pt artifacts with the run-id label set aside; the exempted differences are kept, reported."""
+    import torch
+
+    from flowcl.experiments.smoke_compare import _strip_timing, deep_differences
+
+    for name, v in full.get("method_artifacts", {}).items():
+        if v["passed"] or not name.endswith(".pt"):
+            continue
+        diffs = deep_differences(_strip_timing(torch.load(a / "method" / name, map_location="cpu", weights_only=False)),
+                                 _strip_timing(torch.load(b / "method" / name, map_location="cpu", weights_only=False)))
+        rest = [d for d in diffs if d.split(":")[0] not in RUN_ID_LABELS]
+        full["method_artifacts"][name] = {"passed": not rest, "differences": rest,
+                                          "exempted": [d for d in diffs if d not in rest]}
+    return full
+
+
 def check(root: Path) -> dict:
     out: dict = {"comparisons": {}, "reports": {}}
     for m in CONTROLLED:
-        out["comparisons"][f"S_vs_C_stage3_{m}"] = verdict(
-            compare_runs(run_dir(root, "S", m), run_dir(root, "C", m), stages=[3]))
+        s, c = run_dir(root, "S", m), run_dir(root, "C", m)
+        out["comparisons"][f"S_vs_C_stage3_{m}"] = verdict(exempt_run_id(compare_runs(s, c, stages=[3]), s, c))
         out["comparisons"][f"C_vs_A_stages4-7_{m}"] = verdict(
             compare_runs(run_dir(root, "C", m), run_dir(root, "A", m), stages=[4, 5, 6, 7]))
     config = sr.load_report_config(repo_root() / "configs" / "analysis" / "sequence_report_t8_envb.yaml")
