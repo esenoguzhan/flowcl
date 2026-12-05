@@ -1,0 +1,18 @@
+# gpm_e995: gpm_projected_adam with eps_later = 0.995 (Piper, 5 Dec 2026): the e99 control's threshold raised for
+# the memory after Task 2 and later. Identical to configs/method/gpm_e99.yaml except eps_later. Made for the Piper
+# sausage stage: carrot's memory at 0.99 leaves ~1 % of carrot's input energy free, and the carrot memory check
+# (scripts/hw/piper_release_check.py memory --task carrot) found sausage's change leaking through it in every
+# phase alike. Run by resuming the e99 grape -> carrot run at stage 2 with run_continual --rebuild-memory, which
+# rebuilds carrot's memory at 0.995 on the same stage-1 weights (stage 1 trained under grape's eps = 0.95 memory
+# only, so it is the same under any eps_later). Display name gpm_projected_adam_e995; registry name gpm.
+name: gpm
+
+eps: 0.95
+projection: gradient_and_update
+residual_rtol: 1.0e-3
+residual_weight_atol: 1.0e-6
+log_interval: 100
+update_memory: true
+capture_config: subspace
+
+eps_later: 0.995

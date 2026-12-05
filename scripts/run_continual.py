@@ -192,11 +192,30 @@ def main() -> None:
              "loaded on CPU), print the resume record (namespace and its origin included) as JSON, and "
              "create nothing. Exit 1 if the source would be refused.",
     )
+    parser.add_argument(
+        "--rebuild-memory",
+        action="store_true",
+        help="With --resume-run at --start-stage 2 from a GPM run that differs only in eps_later: rebuild the "
+             "memory after task 1 at this method's threshold on the source's stage-1 weights (refused unless the "
+             "rebuild at the source's own threshold reproduces its stored memory); see memory_rebuild.json.",
+    )
+    parser.add_argument(
+        "--rebuild-check-only",
+        type=Path,
+        default=None,
+        metavar="OUT",
+        help="With --rebuild-memory: run the capture and the reference check on the GPU, write the validation "
+             "report (commit, source SHAs, thresholds) to OUT and create no run. Exit 1 if the check fails.",
+    )
     args = parser.parse_args()
     if (args.resume_run is None) != (args.start_stage == 0):
         parser.error("--resume-run and --start-stage K (K >= 1) go together")
     if args.check_resume_only and args.resume_run is None:
         parser.error("--check-resume-only needs --resume-run")
+    if args.rebuild_memory and args.resume_run is None:
+        parser.error("--rebuild-memory needs --resume-run")
+    if args.rebuild_check_only is not None and (not args.rebuild_memory or args.check_resume_only):
+        parser.error("--rebuild-check-only needs --rebuild-memory and not --check-resume-only")
     if args.init_stage0_checkpoint is not None and not (args.no_eval and args.no_t1_check):
         parser.error("--init-stage0-checkpoint needs --no-eval and --no-t1-check (stage 0 is adopted, not trained)")
 
@@ -292,11 +311,19 @@ def main() -> None:
         probe_every=args.probe_every,
         check_resume_only=args.check_resume_only,
         init_checkpoint=args.init_stage0_checkpoint,
+        rebuild_memory=args.rebuild_memory,
+        rebuild_check_out=args.rebuild_check_only,
     )
     if args.check_resume_only:
         import json
 
         print(json.dumps({"passed": True, **outcome}, indent=2))
+    if args.rebuild_check_only is not None:
+        import json
+
+        print(json.dumps({k: v for k, v in outcome.items() if k != "layers"}, indent=2))
+        if not outcome["passed"]:
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -230,3 +230,105 @@ def test_resume_refuses_a_different_joint_stage(gpm_source):
         with pytest.raises(ValueError, match="'curriculum'"):
             load_resume_source(gpm_source["run"], 2, cur, **args)
     load_resume_source(gpm_source["run"], 2, trio(), **args)   # the unchanged curriculum still resumes
+
+
+# ---- --rebuild-memory: the memory after task 1 rebuilt at another eps_later (Piper sausage variants, 5 Dec 2026) ----
+
+
+def test_rebuild_resume_reproduces_the_source_memory_then_trains_on_the_higher_threshold(gpm_source, tmp_path,
+                                                                                        monkeypatch):
+    from flowcl.analysis.subspace import load_bases
+
+    monkeypatch.setattr(continual_module, "evaluate_tasks", fake_evaluation([]))
+    high = {**gpm_source["kwargs"], "eps_later": 0.999}
+    result = resume(gpm_source, tmp_path / "r", method_kwargs=high, rebuild_memory=True)
+    run = tmp_path / "r" / result.run_id
+    assert result.run_id.endswith("gpm_projected_adam_e999__seed0")
+    rebuild = json.loads((run / "memory_rebuild.json").read_text())
+    assert rebuild["passed"] and rebuild["n_bitwise"] == rebuild["n_layers"] > 0   # CPU: bitwise
+    assert rebuild["source_eps"] == 0.95 and rebuild["eps"] == 0.999           # the source has no eps_later
+    record = json.loads((run / "resume.json").read_text())
+    assert record["method_difference"] == {"eps_later": [None, 0.999]}
+    assert record["method_state"]["rebuild"]["passed"]
+    assert {a["path"] for a in record["method_state"]["rebuilt_artifacts"]} == {
+        "method/memory_task1.pt", "method/gpm_logs_task1.json"}
+    assert record["method_state"]["source_memory_sha256"] == file_sha256(gpm_source["run"] / "method" / "memory_task1.pt")
+    _, meta1 = load_bases(run / "method" / "memory_task1.pt")
+    assert meta1["config"]["eps_later"] == 0.999 and meta1["tasks_in_memory"] == [0, 1]
+    assert {h["target_fraction"] for h in meta1["memory_history"]["1"].values()} == {0.999}
+    _, meta2 = load_bases(run / "method" / "memory_task2.pt")     # stage 2 trained on it, then extended
+    assert meta2["memory_history"]["1"] == meta1["memory_history"]["1"]
+    # the text cache is warmed exactly as a plain resume warms it
+    plain = resume(gpm_source, tmp_path / "p")
+    plain_record = json.loads((tmp_path / "p" / plain.run_id / "resume.json").read_text())
+    assert record["text_cache"] == plain_record["text_cache"]
+    assert set(rebuild["capture_text_cache"]) == {SAUCE}
+
+
+def test_rebuild_check_only_writes_its_report_and_creates_no_run(gpm_source, tmp_path):
+    out = tmp_path / "checks" / "e999.json"
+    report = resume(gpm_source, tmp_path / "c", method_kwargs={**gpm_source["kwargs"], "eps_later": 0.999},
+                    rebuild_memory=True, rebuild_check_out=out)
+    saved = json.loads(out.read_text())
+    assert saved["passed"] and report["passed"] and saved["eps"] == 0.999
+    assert saved["git_sha"] and saved["source_checkpoint_sha256"] == file_sha256(
+        gpm_source["run"] / "checkpoints" / "stage1.pt")
+    assert saved["plan"]["source_memory_sha256"] == file_sha256(gpm_source["run"] / "method" / "memory_task1.pt")
+    assert not (tmp_path / "c").exists() or not any((tmp_path / "c").iterdir())
+    with pytest.raises(ValueError, match="rebuild_check_out needs"):
+        resume(gpm_source, tmp_path / "d", rebuild_check_out=out)
+    with pytest.raises(ValueError, match="rebuild_memory needs resume_run"):
+        run_continual(trio(), method_name="gpm", spec=load_embodiment_spec("libero_franka"), policy_config=TINY_POLICY,
+                      train_cfg=tiny_cfg(), eval_cfg=EvalConfig(n_episodes=2), rebuild_memory=True)
+
+
+def test_rebuild_resume_allows_only_eps_later_and_only_at_stage_2(gpm_source):
+    src = gpm_source["run"]
+    kwargs = gpm_source["kwargs"]
+    args = dict(curriculum=trio(), method_name="gpm", raw_policy_cfg=dict(TINY_POLICY), train_cfg=tiny_cfg(),
+                seed=0, rebuild_memory=True)
+
+    ok = load_resume_source(src, 2, method_kwargs={**kwargs, "eps_later": 0.999}, **args)
+    assert ok.method_difference == {"eps_later": [None, 0.999]}
+    assert ok.record()["method_difference"] == {"eps_later": [None, 0.999]}
+    assert load_resume_source(src, 2, method_kwargs=kwargs, **args).method_difference == {}
+    with pytest.raises(ValueError, match="rebuild_memory"):
+        load_resume_source(src, 1, method_kwargs={**kwargs, "eps_later": 0.999}, **args)
+    with pytest.raises(ValueError, match="'method'"):
+        load_resume_source(src, 2, method_kwargs={**kwargs, "eps_later": 0.999, "eps": 0.9}, **args)
+    with pytest.raises(ValueError, match="plain GPM"):
+        load_resume_source(src, 2, method_kwargs={**kwargs, "new_energy_fraction": 0.9}, **args)
+    with pytest.raises(ValueError, match="plain GPM"):
+        load_resume_source(src, 2, **{**args, "method_name": "sgp"}, method_kwargs={**kwargs, "alpha": 25})
+    with pytest.raises(ValueError, match="'method'"):     # without the flag, as before
+        load_resume_source(src, 2, method_kwargs={**kwargs, "eps_later": 0.999},
+                           **{**args, "rebuild_memory": False})
+    assert "method_difference" not in load_resume_source(src, 2, method_kwargs=kwargs,
+                                                         **{**args, "rebuild_memory": False}).record()
+
+
+def test_rebuild_capture_precision_follows_how_the_source_first_encoded_the_task(tmp_path):
+    from types import SimpleNamespace
+
+    from flowcl.envs.evaluation import EvaluationReport
+    from flowcl.train.continual import rebuild_capture_precision
+
+    def source(tasks_at_0, resume_json=None):
+        run = tmp_path / f"src{len(list(tmp_path.iterdir()))}"
+        run.mkdir()
+        if resume_json is not None:
+            (run / "resume.json").write_text(json.dumps(resume_json))
+        report = EvaluationReport(run_id="x", stage=0)
+        report.tasks = list(tasks_at_0)
+        return SimpleNamespace(run=run, evaluations={0: report})
+
+    no_eval = source([])
+    assert rebuild_capture_precision(no_eval, 1, "t/b", amp=True, device="cuda")[0] == "amp"
+    assert rebuild_capture_precision(no_eval, 1, "t/b", amp=False, device="cuda")[0] == "fp32"
+    assert rebuild_capture_precision(no_eval, 1, "t/b", amp=True, device="cpu")[0] == "fp32"
+    assert rebuild_capture_precision(source(["any"]), 1, "t/b", amp=True, device="cuda")[0] == "fp32"
+    warmed = source([], {"start_stage": 1, "text_cache": {"t/b": {"text": "b", "precision": "fp32"}}})
+    precision, why = rebuild_capture_precision(warmed, 1, "t/b", amp=True, device="cuda")
+    assert precision == "fp32" and "resume" in why
+    later = source([], {"start_stage": 2, "text_cache": {"t/b": {"text": "b", "precision": "fp32"}}})
+    assert rebuild_capture_precision(later, 1, "t/b", amp=True, device="cuda")[0] == "amp"

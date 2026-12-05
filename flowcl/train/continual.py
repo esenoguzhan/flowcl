@@ -228,6 +228,8 @@ def seed_namespace_run_id(curriculum: str, seed: int) -> str:
 # Train-config fields that may differ between a source run and its resumption (where and how
 # fast it runs, not what it computes).
 RESUME_TRAIN_EXEMPT = ("device", "num_workers", "log_every")
+# The one boundary where a GPM memory can be rebuilt at another eps_later (load_resume_source).
+REBUILD_START_STAGE = 2
 
 
 @dataclass
@@ -248,13 +250,18 @@ class ResumeSource:
     # Where the imported stage records came from: result.json, the per-stage record files
     # (an interrupted run), or the minimal entries of an interrupted run that predates them.
     stage_records_from: str = "result.json"
+    # With rebuild_memory: the method fields that differ from the source's ({key: [source, this]}).
+    method_difference: dict | None = None
 
     def record(self) -> dict:
-        return {"run": str(self.run), "start_stage": self.start_stage,
-                "checkpoint": str(self.checkpoint), "sha256": self.sha256,
-                "imported_stages": list(range(self.start_stage)),
-                "namespace": self.namespace, "namespace_from": self.namespace_from,
-                "stage_records_from": self.stage_records_from}
+        out = {"run": str(self.run), "start_stage": self.start_stage,
+               "checkpoint": str(self.checkpoint), "sha256": self.sha256,
+               "imported_stages": list(range(self.start_stage)),
+               "namespace": self.namespace, "namespace_from": self.namespace_from,
+               "stage_records_from": self.stage_records_from}
+        if self.method_difference is not None:
+            out["method_difference"] = self.method_difference
+        return out
 
 
 LEGACY_NAMESPACE = "runner rule (legacy source)"
@@ -315,8 +322,14 @@ def load_resume_source(
     seed: int,
     expected_sha256: str | None = None,
     device: str = "cpu",
+    rebuild_memory: bool = False,
 ) -> ResumeSource:
     """Load and verify ``checkpoints/stage{K-1}.pt`` of ``resume_run`` (``K = start_stage``).
+
+    ``rebuild_memory`` (GPM, :data:`REBUILD_START_STAGE` only): the method may differ from the
+    source's in ``eps_later`` alone, which no trained stage before ``K`` depended on; the memory
+    after task ``K-1`` is then rebuilt at this run's threshold (:func:`restore_for_rebuild`,
+    :func:`capture_for_rebuild`).
 
     Refuses (``ValueError``, every problem listed) unless the source's first ``K`` curriculum
     stages equal this curriculum's, its method and kwargs, recipe (except
@@ -346,8 +359,22 @@ def load_resume_source(
     if len(src_tasks) < K or src_tasks[:K] != own_tasks[:K]:
         problems["curriculum"] = {"source": src_tasks[:K], "this": own_tasks[:K]}
     src_method = {k: v for k, v in conf["method"].items() if k != "display_name"}
-    if src_method != {"name": method_name, **(method_kwargs or {})}:
-        problems["method"] = {"source": src_method, "this": {"name": method_name, **(method_kwargs or {})}}
+    own_method = {"name": method_name, **(method_kwargs or {})}
+    method_difference = None
+    if rebuild_memory:
+        differing = sorted(k for k in set(src_method) | set(own_method) if src_method.get(k) != own_method.get(k))
+        method_difference = {k: [src_method.get(k), own_method.get(k)] for k in differing}
+        if K != REBUILD_START_STAGE:
+            problems["rebuild_memory"] = (f"only at start stage {REBUILD_START_STAGE}: stage 1 trained under task 0's "
+                                          f"memory alone, which eps_later never changes (got {K})")
+        if method_name != "gpm" or any(src_method.get(k) is not None or own_method.get(k) is not None
+                                       for k in ("new_energy_fraction", "allocation_rule", "capacity_schedule")):
+            problems["rebuild_memory_method"] = "plain GPM (eps, eps_later) only"
+        if set(differing) - {"eps_later"}:
+            problems["method"] = {"source": src_method, "this": own_method,
+                                  "differing": differing, "allowed": ["eps_later"]}
+    elif src_method != own_method:
+        problems["method"] = {"source": src_method, "this": own_method}
     if conf.get("seed") != seed:
         problems["seed"] = (conf.get("seed"), seed)
     defaults = {f.name: f.default for f in dataclasses.fields(TrainConfig)}
@@ -431,13 +458,105 @@ def load_resume_source(
     return ResumeSource(run=resume_run, start_stage=K, checkpoint=checkpoint, sha256=sha,
                         loaded=loaded, namespace=namespace, evaluations=evaluations,
                         stage_dicts=stage_dicts, namespace_from=namespace_from,
-                        stage_records_from=stage_records_from)
+                        stage_records_from=stage_records_from, method_difference=method_difference)
 
 
 def _stage_identity(record: dict) -> tuple:
     """A recorded stage as resume compares it; configs written before co-training default."""
     return (record["task_key"], record["n_demos"], tuple(record.get("co_train") or ()),
             int(record.get("steps_factor", 1)))
+
+
+def restore_for_rebuild(method, source: ResumeSource) -> dict:
+    """GPM's state before the memory rebuild of a ``rebuild_memory`` resume at stage ``K``: the
+    memory after task ``K-2`` from the source (its stage record's SHA-256; built at ``eps`` alone,
+    so ``eps_later`` is not compared) and the ``memory_extended`` flags before task ``K-1``.
+    Returns what the rebuild needs: the source's memory after task ``K-1`` with its SHA-256 (from
+    the resumed checkpoint), its ``eps_later`` and run id. CPU only."""
+    K = source.start_stage
+    prev, last = K - 2, K - 1
+    extra = source.loaded.payload.get("extra", {})
+    prev_arts = {a["path"]: a["sha256"] for a in source.stage_dicts[prev].get("method_artifacts") or []}
+    last_arts = {a["path"]: a["sha256"] for a in extra.get("method_artifacts") or []}
+    prev_key, last_key = f"method/memory_task{prev}.pt", f"method/memory_task{last}.pt"
+    if prev_key not in prev_arts or last_key not in last_arts:
+        raise ValueError(f"cannot rebuild: the source names no {prev_key} (stage {prev} record) or no {last_key} "
+                         f"(stage {last} checkpoint)")
+    method.restore_memory(source.run / prev_key, prev_arts[prev_key], method_run_id=extra.get("method_run_id"),
+                          task_idx=prev, eps_later_unused=True)
+    state = extra.get("method_state") or {}
+    method.memory_extended = {int(k): bool(v) for k, v in (state.get("memory_extended") or {}).items()
+                              if int(k) < last}
+    difference = source.method_difference or {}
+    source_eps_later = (difference["eps_later"][0] if "eps_later" in difference
+                        else getattr(method, "eps_later", None))
+    return {"restored_memory": prev_key, "restored_sha256": prev_arts[prev_key],
+            "source_memory": str(source.run / last_key), "source_memory_sha256": last_arts[last_key],
+            "source_method_run_id": extra.get("method_run_id"), "source_eps_later": source_eps_later,
+            "eps_later": getattr(method, "eps_later", None)}
+
+
+def rebuild_capture_precision(source: ResumeSource, task_idx: int, task_key: str, amp: bool, device) -> tuple:
+    """The precision in which the source first encoded task ``task_idx``'s instruction, which its
+    end-of-task memory capture then used (the frozen text encoder caches the first encoding):
+    a resumed source's warm-up record if it was resumed at or before ``task_idx``; fp32 if any
+    earlier evaluation ran (it, or the seen-only warm-up after it, encodes every task in fp32);
+    else the task's own first training step, AMP when ``amp`` on CUDA. Returns ``(precision, why)``."""
+    resume_path = Path(source.run) / "resume.json"
+    if resume_path.is_file():
+        record = json.loads(resume_path.read_text())
+        if int(record.get("start_stage", 10**9)) <= task_idx:
+            entry = (record.get("text_cache") or {}).get(task_key)
+            if entry is None:
+                raise ValueError(f"{resume_path} records no text-cache precision for {task_key}")
+            return entry["precision"], f"warmed by the source's own resume ({resume_path})"
+    for k in range(task_idx):
+        if source.evaluations[k].tasks:
+            return "fp32", f"the source evaluated after stage {k}, which encodes every task in fp32"
+    if amp and torch.device(device).type == "cuda":
+        return "amp", "no earlier evaluation: first encoded inside its own AMP training step"
+    return "fp32", "no earlier evaluation: first encoded inside its own fp32 training step"
+
+
+def capture_for_rebuild(policy, method, source: ResumeSource, plan: dict, curriculum: Curriculum,
+                        spec: EmbodimentSpec, stats, dataset_dir, train_cfg: TrainConfig, seed_ns: str,
+                        run_id: str, install: bool) -> tuple[dict, object]:
+    """The rebuild of the memory after task ``K-1`` (:meth:`GPM.rebuild_last_memory`) on the
+    source's end-of-task weights, with the instruction cached as the source first encoded it
+    (:func:`rebuild_capture_precision`) and stage ``K-1``'s training dataset; the text cache is
+    cleared afterwards, so the caller warms it exactly as a plain resume does. Returns
+    ``(report, context)``; installs the new memory only if ``install`` and the check passes."""
+    from flowcl.methods.base import TaskContext
+
+    last = source.start_stage - 1
+    stage = curriculum.stages[last]
+    if stage.is_joint or len(stage.train_refs) != 1:
+        raise ValueError("the memory rebuild needs a single-task stage")
+    ref = stage.train_refs[0]
+    precision, why = rebuild_capture_precision(source, last, stage.task_key, train_cfg.amp, train_cfg.device)
+    policy.text_encoder.clear_cache()
+    text = ref.language if ref.suite == "piper" else _read_language(ref, dataset_dir)
+    device_type = torch.device(train_cfg.device).type
+    with torch.no_grad(), torch.autocast(device_type=device_type, enabled=precision == "amp"):
+        policy.text_encoder([text])
+    dataset = build_dataset(list(stage.train_refs), spec, stats, n_demos=stage.n_demos, dataset_dir=dataset_dir)
+    context = TaskContext(task_key=stage.task_key, dataset=dataset, device=train_cfg.device,
+                          seed_namespace_run_id=seed_ns, method_run_id=run_id, batch_size=int(train_cfg.batch_size))
+    report = method.rebuild_last_memory(
+        policy, last, context, source_memory=plan["source_memory"], source_sha256=plan["source_memory_sha256"],
+        source_eps_later=plan["source_eps_later"], source_method_run_id=plan["source_method_run_id"], install=install)
+    report["capture_text_cache"] = {stage.task_key: {"text": text, "precision": precision, "why": why}}
+    report["dataset_windows"] = len(dataset)
+    policy.text_encoder.clear_cache()
+    del dataset
+    # save_artifacts needs the ids only: drop the dataset with the frozen context's other fields kept.
+    return report, dataclasses.replace(context, dataset=None)
+
+
+def _read_language(ref, dataset_dir) -> str:
+    from flowcl.data.libero_adapter import read_task_metadata
+
+    return read_task_metadata(ref.demo_path(dataset_dir)).language
 
 
 def warm_runner_text_cache(policy, curriculum: Curriculum, dataset_dir, device, amp: bool) -> dict:
@@ -826,6 +945,8 @@ def run_continual(
     probe_every: int | None = None,
     check_resume_only: bool = False,
     init_checkpoint: Path | None = None,
+    rebuild_memory: bool = False,
+    rebuild_check_out: Path | None = None,
 ) -> ContinualResult | dict:
     """Train one policy through ``curriculum`` under ``method_name``.
 
@@ -868,6 +989,13 @@ def run_continual(
             which must equal :func:`fit_stats` on stage 0, then the method's task-0 hooks
             (GPM's memory). Training starts at stage 1. Without evaluation only, and not with
             ``resume_run`` or ``t1_reference_run``.
+        rebuild_memory: With ``resume_run`` at stage :data:`REBUILD_START_STAGE`, a GPM source that
+            differs only in ``eps_later``: restore the source's task-0 memory, rebuild the memory
+            after task 1 at this run's threshold on the source's weights (refused unless the
+            rebuild at the source's own threshold reproduces its stored memory), save it, and
+            record the check in ``memory_rebuild.json`` and ``resume.json``.
+        rebuild_check_out: With ``rebuild_memory``: do that capture and check on the GPU, write the
+            validation report (git commit, source SHAs, thresholds) to this path, create no run.
 
     Every completed stage also writes ``train/stage{K}_record.json`` (its result.json record,
     after its checkpoint and evaluation), and a resumed run writes one for each imported stage,
@@ -901,7 +1029,12 @@ def run_continual(
         if clash:
             raise ValueError(f"init_checkpoint adopts stage 0 untrained; it cannot go with {clash}")
 
-    if require_clean_tree and not check_resume_only:  # a check creates nothing
+    if rebuild_memory and resume_run is None:
+        raise ValueError("rebuild_memory needs resume_run")
+    if rebuild_check_out is not None and (not rebuild_memory or check_resume_only):
+        raise ValueError("rebuild_check_out needs rebuild_memory and not check_resume_only")
+
+    if require_clean_tree and not check_resume_only and rebuild_check_out is None:  # a check creates nothing
         sha = git_sha()
         if sha.endswith("-dirty"):
             raise RuntimeError(
@@ -924,13 +1057,29 @@ def run_continual(
             raise ValueError(f"a resumed run must not write into its source ({resume_run})")
         source = load_resume_source(resume_run, start_stage, curriculum, method_name, method_kwargs,
                                     raw_policy_cfg, train_cfg, seed, expected_sha256=resume_sha256,
-                                    device="cpu" if check_resume_only else train_cfg.device)
+                                    device="cpu" if check_resume_only else train_cfg.device,
+                                    rebuild_memory=rebuild_memory)
         seed_ns = source.namespace  # the source's pairing, also under an extended curriculum
         if not isinstance(seed_ns, str) or not seed_ns:  # before any directory exists
             raise ValueError(f"cannot resume {resume_run}: no seed namespace ({seed_ns!r})")
         if check_resume_only:
+            extra_record = {"memory_rebuild_plan": restore_for_rebuild(method, source)} if rebuild_memory else {}
             return {"run_id": run_id, "target": str(target), "would_create": not target.exists(),
-                    **source.record()}
+                    **source.record(), **extra_record}
+        if rebuild_check_out is not None:
+            curriculum.assert_consistent(dataset_dir)
+            plan = restore_for_rebuild(method, source)
+            policy = source.loaded.policy.to(torch.device(train_cfg.device))
+            report, _ = capture_for_rebuild(policy, method, source, plan, curriculum, spec, source.loaded.stats,
+                                            dataset_dir, train_cfg, seed_ns, run_id, install=False)
+            report = {"run_id": run_id, "git_sha": git_sha(), "created": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                      "source_run": str(source.run), "source_checkpoint": str(source.checkpoint),
+                      "source_checkpoint_sha256": source.sha256, "namespace": seed_ns,
+                      "method": {"name": method_name, **(method_kwargs or {})}, "plan": plan, **report}
+            out = Path(rebuild_check_out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(out, json.dumps(report, indent=2) + "\n")
+            return report
     elif start_stage:
         raise ValueError("start_stage needs resume_run")
     elif check_resume_only:
@@ -1017,8 +1166,28 @@ def run_continual(
         policy = build_policy(raw_policy_cfg, spec, pretrained=pretrained)
     else:
         policy = source.loaded.policy
-        restored = method.restore_state(source.loaded.payload.get("extra", {}), source.run,
-                                        source.start_stage - 1)
+        if rebuild_memory:
+            plan = restore_for_rebuild(method, source)
+            report, rebuild_context = capture_for_rebuild(policy, method, source, plan, curriculum, spec, stats,
+                                                          dataset_dir, train_cfg, seed_ns, run_id, install=True)
+            atomic_write_text(run.artifact("memory_rebuild.json"),
+                              json.dumps({"plan": plan, **report}, indent=2) + "\n")
+            if not report["passed"]:
+                raise RuntimeError(f"the memory rebuild does not reproduce the source's memory at its own threshold: "
+                                   f"{report['failures'][:5]} (see {run.artifact('memory_rebuild.json')})")
+            paths = method.save_artifacts(run.subdir("method"), source.start_stage - 1, context=rebuild_context)
+            restored = {
+                **plan,
+                "rebuilt_artifacts": [{"path": str(Path(q).relative_to(run.path)), "sha256": file_sha256(q)}
+                                      for q in paths],
+                "memory_extended": {str(k): v for k, v in method.memory_extended.items()},
+                "rebuild": {k: report[k] for k in ("passed", "n_layers", "n_bitwise", "max_projector_rel_diff",
+                                                   "source_eps", "eps", "fill_source", "fill_rebuilt", "fill_new",
+                                                   "capture_windows", "capture_s", "capture_text_cache")},
+            }
+        else:
+            restored = method.restore_state(source.loaded.payload.get("extra", {}), source.run,
+                                            source.start_stage - 1)
         cache = warm_runner_text_cache(policy, curriculum, dataset_dir, train_cfg.device,
                                        amp=train_cfg.amp)
         resume_record = {**source.record(), "method_state": restored, "text_cache": cache}

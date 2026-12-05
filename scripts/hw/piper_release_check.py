@@ -1665,15 +1665,19 @@ def print_swap(name: str, m: str, est: dict, readings: dict, trans: dict, X: str
 CARROT_TASK = "carrot_pot_trim2_ho10_336"
 PAIR_STAGE2 = "results/piper_cl/piper_grape_carrot_sausage__gpm_projected_adam_e99__seed0/checkpoints/stage2.pt"
 PAIR_MODELS = ("stage1", "stage2")
+PAIR_STAGE1 = GPM_CKPT
+PAIR_COMPARISON = "after sausage"
 
 
-def pair_summary(cls_a: np.ndarray, cls_b: np.ndarray, scene: np.ndarray, scenes: list, reps: int = 4000) -> dict:
+def pair_summary(cls_a: np.ndarray, cls_b: np.ndarray, scene: np.ndarray, scenes: list, reps: int = 4000,
+                 comparison: str = PAIR_COMPARISON) -> dict:
     """stage1 (a) against stage2 (b) on the same inputs and seeds: (requests, seeds) class indices into CLASSES.
 
     Scene-weighted class shares per model; paired over scenes and seeds (one shared draw): the executed share
     stage2 - stage1, and late -> never minus never -> late; the transition table a -> b. The reading fixed in the plan
     (descriptive, for the arm session): sausage made the deferral worse if the executed difference's interval lies
-    below 0, or the late -> never excess's interval above 0."""
+    below 0, or the late -> never excess's interval above 0. ``comparison`` names what "worse" is against in the
+    reading ("after sausage" for stage 1 -> stage 2; "than e99" for e99's stage 2 -> a variant's, 5 Dec)."""
     draws = make_draws(len(scenes), cls_a.shape[1], reps)
     out = {"shares": {}, "paired": {}}
     for name, C in (("stage1", cls_a), ("stage2", cls_b)):
@@ -1686,11 +1690,11 @@ def pair_summary(cls_a: np.ndarray, cls_b: np.ndarray, scene: np.ndarray, scenes
     out["transitions"] = transitions(cls_a, cls_b, scene, scenes)
     worse = (out["paired"]["executed_stage2_minus_stage1"]["hi"] < 0
              or out["paired"]["late_to_never_minus_never_to_late"]["lo"] > 0)
-    out["reading"] = "deferral worse after sausage" if worse else "not worse"
+    out["reading"] = f"deferral worse {comparison}" if worse else "not worse"
     return out
 
 
-def pair_logged(svcs: dict, seeds: list[int], reps: int) -> dict:
+def pair_logged(svcs: dict, seeds: list[int], reps: int, comparison: str = PAIR_COMPARISON) -> dict:
     """Grape's logged arm observations of both days (the replay's selection below SWAP_Z_MM), both checkpoints."""
     plates = demo_plates(sorted({json.loads((r / "meta.json").read_text())["initial_condition"]["episode_index"]
                                  for name in SETS for r in select_runs(name)}))
@@ -1711,11 +1715,12 @@ def pair_logged(svcs: dict, seeds: list[int], reps: int) -> dict:
                 scene.append(ep)
             print(f"[pair] {day} scene {ep:3d}: {len(reqs[ep])} requests", flush=True)
         out[day] = {"requests": len(scene), "scenes": scenes,
-                    **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes, reps)}
+                    **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes, reps,
+                                   comparison)}
     return out
 
 
-def pair_demos(loaded: dict, task_name: str, n_seeds: int, device) -> dict:
+def pair_demos(loaded: dict, task_name: str, n_seeds: int, device, comparison: str = PAIR_COMPARISON) -> dict:
     """One task's held-out demos, open loop: the 15 ticks before the recorded 30 mm opening command, both checkpoints,
     the same noise per seed. Per (tick, seed) the timing class against the demo's held + 10 mm over the executed
     interval, and the initiation error (predicted 30 mm crossing - recorded, ticks; no crossing counts at 16)."""
@@ -1760,7 +1765,8 @@ def pair_demos(loaded: dict, task_name: str, n_seeds: int, device) -> dict:
         print(f"[pair] {task_name} demo {raw_ep}: {len(window)} ticks", flush=True)
     scenes = sorted(set(scene))
     out = {"demos": scenes, "skipped": skipped,
-           **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes)}
+           **pair_summary(np.array(cls["stage1"]), np.array(cls["stage2"]), np.array(scene), scenes,
+                          comparison=comparison)}
     out["initiation_stage2_minus_stage1"] = bootstrap_paired(err["stage2"], err["stage1"]) if scenes else None
     return out
 
@@ -1773,15 +1779,15 @@ def cmd_pair(args) -> int:
     if len(set(crfs.values())) != 1:
         raise SystemExit(f"the two days ran with different video CRFs {crfs}")
     crf = crfs["gpm"]
-    ckpts = {"stage1": GPM_CKPT, "stage2": str(args.stage2)}
+    ckpts = {"stage1": str(args.stage1), "stage2": str(args.stage2)}
     svcs = {m: service(ck, GRAPE_TASK, crf, args.device) for m, ck in ckpts.items()}
     seeds = list(range(args.seeds))
-    result = {"checkpoints": ckpts, "seeds": args.seeds, "classes": list(CLASSES), "p_executed": P_EXECUTED,
-              "logged_grape": pair_logged(svcs, seeds, args.reps)}
+    result = {"checkpoints": ckpts, "comparison": args.comparison, "seeds": args.seeds, "classes": list(CLASSES),
+              "p_executed": P_EXECUTED, "logged_grape": pair_logged(svcs, seeds, args.reps, args.comparison)}
     del svcs
     device = torch.device(args.device)
     loaded = {m: load_checkpoint(ROOT / ck, device=device) for m, ck in ckpts.items()}
-    result["demos"] = {t: pair_demos(loaded, t, args.seeds, device) for t in (GRAPE_TASK, CARROT_TASK)}
+    result["demos"] = {t: pair_demos(loaded, t, args.seeds, device, args.comparison) for t in (GRAPE_TASK, CARROT_TASK)}
     for day, r in result["logged_grape"].items():
         e = r["paired"]["executed_stage2_minus_stage1"]
         print(f"[pair] grape {day}: executed stage1 {r['shares']['stage1']['executed']:.3f} stage2 "
@@ -1829,7 +1835,11 @@ def main() -> None:
     q.add_argument("--device", default="cuda")
     q.add_argument("--seeds", type=int, default=16)
     q.add_argument("--reps", type=int, default=4000)
+    q.add_argument("--stage1", type=Path, default=Path(PAIR_STAGE1),
+                   help="the reference model (default: GPM after carrot; e99's stage2.pt for a variant against e99)")
     q.add_argument("--stage2", type=Path, default=Path(PAIR_STAGE2))
+    q.add_argument("--comparison", default=PAIR_COMPARISON,
+                   help="what 'worse' is against in the reading (e.g. 'than e99' with e99's stage 2 as --stage1)")
     q.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay, "demos": cmd_demos,

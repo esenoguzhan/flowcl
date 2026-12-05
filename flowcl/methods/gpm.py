@@ -45,6 +45,7 @@ from __future__ import annotations
 import json
 import math
 import statistics
+import time
 from pathlib import Path
 
 import torch
@@ -60,6 +61,18 @@ from flowcl.utils.run import atomic_write_text, file_sha256
 
 PROJECTION_NAMES = {"gradient_and_update": "gpm_projected_adam"}
 MEMORY_KIND = "accumulated_memory"
+# rebuild_last_memory's reference check: the release check's rebuild criterion (rebuild_problem).
+REBUILD_PROJECTOR_TOL = 1e-3
+
+
+def eps_tag(eps: float) -> str:
+    """The display tag of a threshold: ``99`` for 0.99 (a whole percent, as every existing run
+    id has it); three digits for any other (``995`` for 0.995, ``999`` for 0.999), which
+    rounding to a percent would both have named ``100``."""
+    pct = 100 * float(eps)
+    if abs(pct - round(pct)) < 1e-9:
+        return str(round(pct))
+    return str(round(1000 * float(eps)))
 
 
 # ---- §7.4 allowlist -----------------------------------------------------------
@@ -288,7 +301,7 @@ class GPM(BaseMethod):
         if self.new_energy_fraction is not None:
             name += f"_ne{round(100 * self.new_energy_fraction)}"
         if self.eps_later is not None:
-            name += f"_e{round(100 * self.eps_later)}"
+            name += f"_e{eps_tag(self.eps_later)}"
         if self.allocation_rule is not None:
             name += f"_alloc_{self.allocation_rule}"
         return name
@@ -462,12 +475,17 @@ class GPM(BaseMethod):
         *,
         method_run_id: str | None = None,
         task_idx: int | None = None,
+        eps_later_unused: bool = False,
     ) -> dict:
         """Reload a memory artifact after verifying its SHA-256 and identity.
 
         What a resumed run would call with the ``method_artifacts`` entry of the stage
         checkpoint it resumes from. Raises on any mismatch rather than projecting against
         a memory that is not the one the checkpoint was trained with.
+
+        ``eps_later_unused``: skip the ``eps_later`` comparison, allowed only for a memory of
+        Task 1 alone (``tasks_in_memory == [0]``), which every ``eps_later`` builds at ``eps``
+        (:meth:`eps_for`); used by :meth:`rebuild_last_memory`'s resume.
         """
         path = Path(path)
         actual = file_sha256(path)
@@ -483,7 +501,11 @@ class GPM(BaseMethod):
         if stored_f != self.new_energy_fraction:
             problems.append(f"new_energy_fraction {stored_f} != {self.new_energy_fraction}")
         stored_later = meta.get("config", {}).get("eps_later")
-        if stored_later != self.eps_later:
+        if eps_later_unused:
+            held = sorted(int(t) for t in meta.get("tasks_in_memory") or [])
+            if held != [0]:
+                problems.append(f"eps_later_unused needs a memory of task 0 alone, this one holds {held}")
+        elif stored_later != self.eps_later:
             problems.append(f"eps_later {stored_later} != {self.eps_later}")
         stored_rule = meta.get("config", {}).get("allocation_rule")
         if stored_rule != self.allocation_rule:
@@ -520,6 +542,178 @@ class GPM(BaseMethod):
         self.memory_extended = {int(k): bool(v) for k, v in (state.get("memory_extended") or {}).items()}
         return {"memory": key, "sha256": artifacts[key], "tasks_in_memory": meta.get("tasks_in_memory"),
                 "memory_extended": {str(k): v for k, v in self.memory_extended.items()}}
+
+    def rebuild_last_memory(
+        self,
+        policy,
+        task_idx: int,
+        context,
+        *,
+        source_memory: str | Path,
+        source_sha256: str,
+        source_eps_later: float | None,
+        source_method_run_id: str | None = None,
+        projector_tol: float = REBUILD_PROJECTOR_TOL,
+        install: bool = True,
+    ) -> dict:
+        """Rebuild the memory extension after task ``task_idx`` at this method's threshold.
+
+        For a run resumed at stage ``task_idx + 1`` from a source whose only difference is
+        ``eps_later``: the memory of the tasks before ``task_idx`` must already be restored
+        (:meth:`restore_memory`), and ``policy`` must hold the source's end-of-``task_idx``
+        weights. Task ``task_idx``'s Grams are captured once, with :meth:`_update_memory`'s
+        capture call and seeds. Per layer the restored memory is first extended at the
+        **source's** threshold and compared with the source's stored memory (SHA-256 checked):
+        equal rank, equal sample count and a relative projector difference
+        ``||P_re - P_src||_F / ||P_src||_F <= projector_tol``, with the bitwise-equal layers
+        counted. Only if every layer passes (and ``install``) is the extension at this method's
+        own threshold (:meth:`eps_for`) installed, with :meth:`_update_memory`'s bookkeeping.
+        Returns the report; never installs anything when the check fails.
+
+        :meth:`_update_memory` itself is unchanged, so no existing path computes differently.
+        """
+        if type(self) is not GPM or self.allocation_rule is not None or self.new_energy_fraction is not None:
+            raise ValueError("rebuild_last_memory supports plain GPM (eps/eps_later) only")
+        if task_idx < 1:
+            raise ValueError(f"rebuild_last_memory needs task_idx >= 1, got {task_idx}")
+        if sorted(self.memory_history) != list(range(task_idx)):
+            raise ValueError(f"restore the memory of tasks 0..{task_idx - 1} first "
+                             f"(memory holds {sorted(self.memory_history)})")
+        source_memory = Path(source_memory)
+        actual = file_sha256(source_memory)
+        if actual != source_sha256:
+            raise ValueError(f"{source_memory}: SHA-256 {actual} does not match {source_sha256}")
+        src_bases, src_meta = load_bases(source_memory)
+        src_config = src_meta.get("config", {})
+        problems = []
+        if src_meta.get("kind") != MEMORY_KIND:
+            problems.append(f"kind {src_meta.get('kind')!r}")
+        if src_meta.get("eps") != self.eps:
+            problems.append(f"eps {src_meta.get('eps')} != {self.eps}")
+        if src_meta.get("task_idx") != task_idx:
+            problems.append(f"task_idx {src_meta.get('task_idx')} != {task_idx}")
+        if sorted(int(t) for t in src_meta.get("tasks_in_memory") or []) != list(range(task_idx + 1)):
+            problems.append(f"tasks_in_memory {src_meta.get('tasks_in_memory')}")
+        if src_config.get("eps_later") != source_eps_later:
+            problems.append(f"source eps_later {src_config.get('eps_later')} != {source_eps_later}")
+        for key in ("new_energy_fraction", "allocation_rule"):
+            if src_config.get(key) is not None:
+                problems.append(f"source {key} {src_config.get(key)}")
+        if source_method_run_id is not None and src_meta.get("method_run_id") != source_method_run_id:
+            problems.append(f"method_run_id {src_meta.get('method_run_id')!r} != {source_method_run_id!r}")
+        if problems:
+            raise ValueError(f"{source_memory}: not the source memory to rebuild: {problems}")
+        src_history = (src_meta.get("memory_history") or {}).get(str(task_idx), {})
+        src_eps = self.eps if source_eps_later is None else float(source_eps_later)
+        own_eps = self.eps_for(task_idx)
+
+        started = time.perf_counter()
+        capture, cfg = self._capture_task(policy, task_idx, context)
+        capture_s = time.perf_counter() - started
+        layers, staged, failures = {}, {}, []
+        for entry in policy.projectable_layers():
+            name = entry.name
+            acc = capture.accumulators[name]
+            view = capture.primary_view(name)
+            gram = acc.gram[view]
+            M_old = self._memory.get(name)
+            M_ref, _ = extend_basis(M_old, gram, src_eps, name, neg_tol=cfg.neg_tol, rank_tol=cfg.rank_tol)
+            if name not in src_bases:
+                failures.append(f"{name}: not in the source memory")
+                continue
+            M_src = src_bases[name].vectors.to(torch.float64).cpu()
+            n_src = (src_history.get(name) or {}).get("n_samples")
+            row = {
+                "d_in": int(gram.shape[0]),
+                "view": view,
+                "rank_old": 0 if M_old is None else int(M_old.shape[1]),
+                "rank_source": int(M_src.shape[1]),
+                "rank_rebuilt": int(M_ref.shape[1]),
+                "n_samples": int(acc.n[view]),
+                "n_samples_source": n_src,
+                "bitwise": bool(M_ref.shape == M_src.shape and torch.equal(M_ref, M_src)),
+                "projector_rel_diff": None,
+            }
+            if M_ref.shape == M_src.shape:
+                P_ref, P_src = M_ref @ M_ref.T, M_src @ M_src.T
+                row["projector_rel_diff"] = float(torch.linalg.norm(P_ref - P_src)
+                                                  / max(float(torch.linalg.norm(P_src)), 1e-300))
+            ok = (row["rank_rebuilt"] == row["rank_source"] and n_src == row["n_samples"]
+                  and row["projector_rel_diff"] is not None and row["projector_rel_diff"] <= projector_tol)
+            if not ok:
+                failures.append(f"{name}: rank {row['rank_rebuilt']} vs {row['rank_source']}, samples "
+                                f"{row['n_samples']} vs {n_src}, projector {row['projector_rel_diff']}")
+            M_new, info = extend_basis(M_old, gram, own_eps, name, neg_tol=cfg.neg_tol, rank_tol=cfg.rank_tol,
+                                       new_energy_fraction=self.new_energy_fraction)
+            row["rank_new"] = int(M_new.shape[1])
+            layers[name] = row
+            staged[name] = (M_old, M_new, info, acc.n[view], view)  # plain GPM: _after_extend needs no Gram
+            acc.gram.clear()
+        if sorted(src_bases) != sorted(layers) and not failures:
+            failures.append(f"layers differ from the source memory: {sorted(set(src_bases) ^ set(layers))}")
+        d_in = sum(r["d_in"] for r in layers.values()) or 1
+        report = {
+            "task_idx": task_idx,
+            "task_key": context.task_key,
+            "source_memory": str(source_memory),
+            "source_memory_sha256": source_sha256,
+            "source_eps": src_eps,
+            "eps": own_eps,
+            "projector_tol": projector_tol,
+            "passed": not failures,
+            "failures": failures,
+            "n_layers": len(layers),
+            "n_bitwise": sum(1 for r in layers.values() if r["bitwise"]),
+            "max_projector_rel_diff": max((r["projector_rel_diff"] for r in layers.values()
+                                           if r["projector_rel_diff"] is not None), default=None),
+            "fill_source": sum(r["rank_source"] for r in layers.values()) / d_in,
+            "fill_rebuilt": sum(r["rank_rebuilt"] for r in layers.values()) / d_in,
+            "fill_new": sum(r["rank_new"] for r in layers.values()) / d_in,
+            "rank_new_below_source": sorted(n for n, r in layers.items() if r["rank_new"] < r["rank_source"]),
+            "capture_windows": getattr(capture, "n_windows", None),
+            "capture_s": capture_s,
+            "layers": layers,
+        }
+        if failures or not install:
+            return report
+        history = {}
+        for name, (M_old, M_new, info, n, view) in staged.items():
+            spectrum = info.pop("residual_spectrum")
+            self._after_extend(name, M_old, None, M_new, info, spectrum)
+            self._memory[name] = M_new
+            self._memory_samples[name] = self._memory_samples.get(name, 0) + n
+            self._memory_spectra[name] = spectrum
+            history[name] = {**info, "n_samples": n, "view": view}
+        self.capture_windows[task_idx] = getattr(capture, "n_windows", None)
+        self.memory_history[task_idx] = history
+        self.memory_extended[task_idx] = True
+        return report
+
+    def _capture_task(self, policy, task_idx: int, context):
+        """:meth:`_update_memory`'s capture, exactly (same config, call and seeds); for
+        :meth:`rebuild_last_memory`. Returns ``(capture, cfg)``."""
+        from flowcl.experiments.gate2 import capture_task_grams, load_subspace_config
+        from flowcl.utils.libero_paths import repo_root
+        from flowcl.utils.seeding import derive_seed
+
+        ns = context.seed_namespace_run_id
+        if ns is None:
+            raise RuntimeError("the memory rebuild needs context.seed_namespace_run_id to seed the capture")
+        if context.dataset is None or context.task_key is None:
+            raise RuntimeError("the memory rebuild needs a single-task dataset and task key")
+        config_path = Path(self.capture_config)
+        if config_path.suffix != ".yaml":
+            config_path = repo_root() / "configs" / "analysis" / f"{self.capture_config}.yaml"
+        cfg = load_subspace_config(config_path)
+        capture = capture_task_grams(
+            policy,
+            context.dataset,
+            cfg,
+            context.device,
+            probe_seed=derive_seed(ns, f"gpm_memory_probe::{context.task_key}", task_idx),
+            capture_seed=derive_seed(ns, f"gpm_memory::{context.task_key}", task_idx),
+        )
+        return capture, cfg
 
     # ---- §6 hooks --------------------------------------------------------------
 

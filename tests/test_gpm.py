@@ -566,3 +566,107 @@ def test_gpm_memory_of_a_joint_dataset_covers_both_tasks(dataset_dir, tmp_path):
         gate2.capture_task_grams = real
     assert seen == [sorted([milk.task_key, sauce.task_key])]
     assert method._memory and all(M.shape[1] > 0 for M in method._memory.values())
+
+
+# ---- the memory rebuild at another eps_later (Piper sausage variants, 5 Dec 2026) -----------------------------------
+
+
+def test_eps_tag_names_whole_percents_as_before_and_others_with_three_digits():
+    from flowcl.methods.gpm import eps_tag
+
+    assert [eps_tag(e) for e in (0.9, 0.95, 0.99, 1.0)] == ["90", "95", "99", "100"]
+    assert [eps_tag(e) for e in (0.995, 0.999)] == ["995", "999"]
+    assert GPM(eps_later=0.99).display_name == "gpm_projected_adam_e99"
+    assert GPM(eps_later=0.999).display_name == "gpm_projected_adam_e999"
+    assert GPM(eps_later=0.995).display_name == "gpm_projected_adam_e995"
+
+
+def two_task_source(spec, capture_yaml, tmp_path, eps_later=0.99):
+    """A GPM run through tasks 0-1 with each memory artifact saved, its end-of-task-1 policy and task 1's context."""
+    from flowcl.utils.run import file_sha256
+
+    keys = ["toy/one", "toy/two"]
+    episodes = {k: task_data(spec, k, 10 * i) for i, k in enumerate(keys)}
+    stats = compute_stats(episodes[keys[0]], embodiment=spec.name, task_id=keys[0])
+    policy = fresh_policy(spec)
+    method = GPM(update_memory=True, capture_config=capture_yaml, log_interval=1, eps_later=eps_later)
+    paths, ctx = {}, None
+    for idx, key in enumerate(keys):
+        data = ChunkedActionDataset(episodes[key], spec, stats)
+        ctx = TaskContext(task_key=key, dataset=data, device="cpu", seed_namespace_run_id="toy_ns",
+                          method_run_id="toy_run")
+        train_one_task(policy, data, small_cfg(), method=method, task_idx=idx,
+                       generator=torch.Generator().manual_seed(idx), context=ctx)
+        memory = method.save_artifacts(tmp_path / "src", idx, context=ctx)[0]
+        paths[idx] = (memory, file_sha256(memory))
+    return policy, method, paths, ctx
+
+
+def test_rebuild_reproduces_the_source_memory_and_installs_the_higher_threshold(spec, capture_yaml, tmp_path):
+    policy, source, paths, ctx = two_task_source(spec, capture_yaml, tmp_path)
+    (m0, sha0), (m1, sha1) = paths[0], paths[1]
+
+    same = GPM(update_memory=True, capture_config=capture_yaml, eps_later=0.99)
+    same.restore_memory(m0, sha0, method_run_id="toy_run", task_idx=0)
+    report = same.rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha1, source_eps_later=0.99,
+                                      source_method_run_id="toy_run")
+    assert report["passed"] and report["n_bitwise"] == report["n_layers"] == len(source._memory)
+    for name, M in source._memory.items():  # rebuilt at the source's own threshold: the stored memory, bitwise
+        assert torch.equal(same._memory[name], M), name
+    assert same.memory_history[1] == source.memory_history[1]
+
+    high = GPM(update_memory=True, capture_config=capture_yaml, eps_later=0.999)
+    high.restore_memory(m0, sha0, method_run_id="toy_run", task_idx=0, eps_later_unused=True)
+    report = high.rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha1, source_eps_later=0.99)
+    assert report["passed"] and report["source_eps"] == 0.99 and report["eps"] == 0.999
+    assert all(r["rank_new"] >= r["rank_source"] for r in report["layers"].values())
+    assert report["fill_new"] >= report["fill_source"] and report["rank_new_below_source"] == []
+    # the installed memory is exactly what a fresh end-of-task-1 extension at 0.999 gives
+    fresh = GPM(update_memory=True, capture_config=capture_yaml, eps_later=0.999)
+    fresh.restore_memory(m0, sha0, task_idx=0, eps_later_unused=True)
+    fresh._update_memory(policy, 1, ctx)
+    for name, M in fresh._memory.items():
+        assert torch.equal(high._memory[name], M), name
+    assert high.memory_history[1] == fresh.memory_history[1] and high.memory_extended[1] is True
+    for info in high.memory_history[1].values():
+        assert info["target_fraction"] == 0.999
+
+
+def test_rebuild_refuses_a_memory_it_does_not_reproduce_and_installs_nothing(spec, capture_yaml, tmp_path):
+    from flowcl.analysis.subspace import load_bases, save_bases
+    from flowcl.utils.run import file_sha256
+
+    policy, source, paths, ctx = two_task_source(spec, capture_yaml, tmp_path)
+    (m0, sha0), (m1, sha1) = paths[0], paths[1]
+    bases, meta = load_bases(m1)
+    name = next(iter(bases))
+    b = bases[name]
+    bases[name] = dataclasses.replace(b, vectors=b.vectors[:, :-1], numerical_rank=b.vectors.shape[1] - 1,
+                                      ranks={k: v - 1 for k, v in b.ranks.items()})
+    tampered = save_bases(tmp_path / "tampered.pt", bases, meta)
+    high = GPM(update_memory=True, capture_config=capture_yaml, eps_later=0.999)
+    high.restore_memory(m0, sha0, task_idx=0, eps_later_unused=True)
+    report = high.rebuild_last_memory(policy, 1, ctx, source_memory=tampered, source_sha256=file_sha256(tampered),
+                                      source_eps_later=0.99)
+    assert not report["passed"] and any(f.startswith(name) for f in report["failures"])
+    assert sorted(high.memory_history) == [0] and 1 not in high.memory_extended
+    with pytest.raises(ValueError, match="SHA-256"):
+        high.rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha0, source_eps_later=0.99)
+    with pytest.raises(ValueError, match="source eps_later"):
+        high.rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha1, source_eps_later=0.98)
+    with pytest.raises(ValueError, match="restore the memory"):
+        GPM(eps_later=0.999).rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha1,
+                                                 source_eps_later=0.99)
+    with pytest.raises(ValueError, match="plain GPM"):
+        GPM(new_energy_fraction=0.9).rebuild_last_memory(policy, 1, ctx, source_memory=m1, source_sha256=sha1,
+                                                         source_eps_later=None)
+
+
+def test_eps_later_unused_restores_only_a_task0_memory(spec, capture_yaml, tmp_path):
+    _, _, paths, _ = two_task_source(spec, capture_yaml, tmp_path)
+    (m0, sha0), (m1, sha1) = paths[0], paths[1]
+    GPM(eps_later=0.999).restore_memory(m0, sha0, task_idx=0, eps_later_unused=True)
+    with pytest.raises(ValueError, match="eps_later"):
+        GPM(eps_later=0.999).restore_memory(m0, sha0, task_idx=0)
+    with pytest.raises(ValueError, match="task 0 alone"):
+        GPM(eps_later=0.999).restore_memory(m1, sha1, task_idx=1, eps_later_unused=True)

@@ -1,0 +1,24 @@
+# Piper, three tasks (5 Dec 2026): piper_grape_carrot_sausage with the sausage stage at 1 x the recipe's steps
+# (36,200, carrot's stage) instead of 2 x, its own cosine schedule over those steps. A shorter schedule, not the
+# 2 x run stopped halfway: it tests whether a shorter sausage stage moves carrot less (the carrot probe loss rose
+# steadily through the 2 x stage). Stages 0-1 are piper_grape_carrot's, unchanged, so its runs resume here at
+# stage 2 (run_continual --resume-run results/piper_cl/piper_grape_carrot__<method>__seed0 --start-stage 2).
+# No simulator: --no-eval, judged by the offline checks and on the arm.
+name: piper_grape_carrot_sausage_1x
+
+description: >
+  Three tasks from the same home pose on the same table: a purple grape onto a blue plate, a carrot
+  into a steel pot, then a sausage into a small steel pan, covered with the pan's lid (two steps),
+  the last at carrot's stage length.
+
+expectation: >
+  GPM should keep grape and carrot while learning the sausage task in what is left of the free
+  subspace; the shorter stage should move carrot less than the 2 x stage, at some cost to sausage.
+
+tasks:
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+  - task_key: piper/carrot_pot_trim2_ho10_336
+    n_demos: 103
+  - task_key: piper/sausage_pan_lid_trim2_ho10_336
+    n_demos: 109
