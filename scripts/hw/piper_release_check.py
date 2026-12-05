@@ -22,7 +22,8 @@ Subcommands:
                 executed opening the fingers never made. Fails (exit 1) on any of these.
     replay      both checkpoints on the same logged observations of both days, shared seeds (B)
     demos       both checkpoints on grape's held-out demos, scored against the demonstrator (A)
-    memory      the stage-0 GPM memory rebuilt; release inputs against it, and carrot's change on them (C)
+    memory      the stage-0 GPM memory rebuilt; release inputs against it, and carrot's change on them (C);
+                with --task carrot, carrot's memory as sausage found it, and sausage's change on carrot's inputs
     swap        which input of the 2 Dec observations delays the opening: front image, wrist image and state
                 swapped between nearest same-scene requests of the two days (full factorial), plus a global
                 colour transfer and a state split; the native requests gated against the replay
@@ -749,15 +750,52 @@ def torch_zeros(d: int):
     return torch.zeros(d, d, dtype=torch.float64)
 
 
+def phase_ids_for(dataset) -> np.ndarray:
+    """The phase of every training window of a single-task dataset (by its start tick, :func:`phase_of`)."""
+    phase_ids = np.empty(len(dataset), int)
+    starts = {}
+    for i in range(len(dataset)):
+        idx = dataset._index[i]
+        if idx.episode_idx not in starts:
+            cmd = dataset.episodes[idx.episode_idx].action[:, 6]
+            starts[idx.episode_idx] = (close_tick(cmd), release_tick(cmd))
+        phase_ids[i] = phase_of(idx.t, *starts[idx.episode_idx])
+    print(f"[memory] {len(dataset)} windows by phase: "
+          + ", ".join(f"{p} {int((phase_ids == k).sum())}" for k, p in enumerate(PHASES)), flush=True)
+    return phase_ids
+
+
+def capture_phase_grams(policy, dataset, phase_ids, ns: str, task_key: str, task_idx: int, windows: int, device):
+    """GPM's own memory capture of task ``task_idx`` (its config and seeds, GPM._update_memory), split by phase."""
+    from flowcl.experiments import gate2
+    from flowcl.utils.seeding import derive_seed
+
+    cfg = gate2.load_subspace_config(ROOT / "configs/analysis/subspace.yaml")
+    PhaseCapture = phase_capture_class()
+    PhaseCapture.PHASE_IDS, PhaseCapture.BATCH_SIZE = phase_ids, int(cfg.batch_size)
+    original = gate2.ActivationCapture
+    gate2.ActivationCapture = PhaseCapture
+    try:
+        capture = gate2.capture_task_grams(
+            policy, dataset, cfg, device,
+            probe_seed=derive_seed(ns, f"gpm_memory_probe::{task_key}", task_idx),
+            capture_seed=derive_seed(ns, f"gpm_memory::{task_key}", task_idx))
+    finally:
+        gate2.ActivationCapture = original
+    if capture.n_windows != windows:
+        raise SystemExit(f"capture visited {capture.n_windows} windows, the log says {windows}")
+    return cfg, capture, PhaseCapture.LAST
+
+
 def cmd_memory(args) -> int:
+    if args.task == "carrot":
+        return memory_carrot(args)
     import torch
     from flowcl.analysis.projection_diagnostics import output_change
     from flowcl.analysis.subspace import captured_energy_fraction, extend_basis, load_bases
     from flowcl.data.tasks import TaskRef
-    from flowcl.experiments import gate2
     from flowcl.train.checkpoint import load_checkpoint
     from flowcl.train.pipeline import build_dataset
-    from flowcl.utils.seeding import derive_seed
 
     run = ROOT / CL_RUN
     log0 = json.loads((run / "method/gpm_logs_task0.json").read_text())
@@ -769,33 +807,9 @@ def cmd_memory(args) -> int:
     dataset = build_dataset([TaskRef.from_key(task_key)], s0.spec, s0.stats, n_demos=114)
     if len(dataset) != log0["capture_windows"]:
         raise SystemExit(f"{len(dataset)} windows, the stage-0 capture visited {log0['capture_windows']}")
-
-    phase_ids = np.empty(len(dataset), int)
-    starts = {}
-    for i in range(len(dataset)):
-        idx = dataset._index[i]
-        if idx.episode_idx not in starts:
-            cmd = dataset.episodes[idx.episode_idx].action[:, 6]
-            starts[idx.episode_idx] = (close_tick(cmd), release_tick(cmd))
-        phase_ids[i] = phase_of(idx.t, *starts[idx.episode_idx])
-    print(f"[memory] {len(dataset)} windows by phase: "
-          + ", ".join(f"{p} {int((phase_ids == k).sum())}" for k, p in enumerate(PHASES)), flush=True)
-
-    cfg = gate2.load_subspace_config(ROOT / "configs/analysis/subspace.yaml")
-    PhaseCapture = phase_capture_class()
-    PhaseCapture.PHASE_IDS, PhaseCapture.BATCH_SIZE = phase_ids, int(cfg.batch_size)
-    original = gate2.ActivationCapture
-    gate2.ActivationCapture = PhaseCapture
-    try:
-        capture = gate2.capture_task_grams(
-            s0.policy, dataset, cfg, device,
-            probe_seed=derive_seed(ns, f"gpm_memory_probe::{task_key}", 0),
-            capture_seed=derive_seed(ns, f"gpm_memory::{task_key}", 0))
-    finally:
-        gate2.ActivationCapture = original
-    if capture.n_windows != log0["capture_windows"]:
-        raise SystemExit(f"capture visited {capture.n_windows} windows, the log says {log0['capture_windows']}")
-    pcap = PhaseCapture.LAST
+    phase_ids = phase_ids_for(dataset)
+    cfg, capture, pcap = capture_phase_grams(s0.policy, dataset, phase_ids, ns, task_key, 0,
+                                             log0["capture_windows"], device)
 
     w1 = {e.name: e.module.weight.detach().to("cpu", torch.float64) for e in s1.policy.projectable_layers()}
     layers, problems = {}, []
@@ -869,6 +883,193 @@ def cmd_memory(args) -> int:
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({"seed_namespace": ns, "task_key": task_key, "phase_windows":
                                {p: int((phase_ids == k).sum()) for k, p in enumerate(PHASES)},
+                               "summary": summary, "layers": layers}, indent=1, default=float) + "\n")
+    print(f"[memory] -> {out}")
+    return 0 if not problems else 1
+
+
+# ---- memory, carrot (5 Dec): carrot's memory as sausage found it, and sausage's change on carrot's inputs --------
+#
+# The pair check (4 Dec) found GPM's carrot release deferred after sausage on carrot's held-out demos, and carrot's
+# probe loss rose steadily through the sausage stage. GPM trained sausage in the complement of memory_task1 (grape's
+# 0.95 basis extended with carrot's 0.99), so sausage reaches carrot only through the part of carrot's inputs outside
+# that memory (the residual). Per layer and phase of carrot's 103 training demos, on stage1 (the model the memory was
+# captured from, GPM's own capture and seeds, rebuilt and checked against memory_task1 and its log):
+#     residual       1 - the share of the phase's input energy inside memory_task1
+#     change         tr(D K_phase D^T) / tr K_phase, D = sausage's stage2 - stage1 weights; D must lie in the
+#                    complement of memory_task1 (its sandwiched form, a check that the memory is the one in force)
+#     at 0.999       the residual had carrot been kept at 0.999 instead of 0.99, and what that memory would cost
+# Fixed before the run, over the layers with approach, carry and release samples:
+#     under-covered  release's residual > 1e-6 and >= 2 x the larger of carry's and approach's
+#     most changed   release has the largest change per unit input energy of the phases
+#     readings       both in more than half the layers: the rare-event mechanism (fix: weight the release in the
+#                    memory); neither: a general leak (fix: replay the earlier tasks during the new one); one of the
+#                    two: reported as it is.
+
+RESIDUAL_RATIO = 2.0
+RESIDUAL_FLOOR = 1e-6
+HIGHER_EPS = 0.999
+FREE_SPACE_RTOL = 1e-3
+CARROT_DEMOS = 103                 # configs/curriculum/piper_grape_carrot.yaml
+
+
+def rebuild_problem(M_prev, K, Kp: list, M_stored, logged: dict, view: str, name: str, neg_tol: float,
+                    rank_tol) -> tuple[object, str | None]:
+    """Rebuild a task's memory extension from its Gram and compare it with the stored memory and its log.
+
+    Returns the rebuilt basis and ``None``, or a description of every mismatch."""
+    import torch
+    from flowcl.analysis.subspace import extend_basis
+
+    M_re, info = extend_basis(M_prev, K, logged["target_fraction"], name, neg_tol=neg_tol, rank_tol=rank_tol)
+    P_re, P_st = M_re @ M_re.T, M_stored @ M_stored.T
+    proj_err = float(torch.linalg.norm(P_re - P_st) / max(float(torch.linalg.norm(P_st)), 1e-300))
+    sum_err = float(torch.linalg.norm(sum(Kp) - K) / max(float(torch.linalg.norm(K)), 1e-300))
+    cov_err = abs(float(info["captured_energy_fraction"]) - logged["captured_energy_fraction"])
+    prev_err = abs(float(info.get("proj_energy_fraction", 0.0)) - logged.get("proj_energy_fraction", 0.0))
+    ok = (M_re.shape[1] == M_stored.shape[1] and proj_err <= 1e-3 and cov_err <= 1e-6 and prev_err <= 1e-6
+          and sum_err <= 1e-9 and view == logged["view"])
+    if ok:
+        return M_re, None
+    return M_re, (f"{name}: rank {M_re.shape[1]} vs {M_stored.shape[1]}, projector {proj_err:.1e}, coverage "
+                  f"{cov_err:.1e}, already-in-memory {prev_err:.1e}, phase sum {sum_err:.1e}, view {view} vs "
+                  f"{logged['view']}")
+
+
+def carrot_memory_reading(layers: dict) -> dict:
+    """The fixed reading over the layers whose approach, carry and release phases have samples."""
+    names = [n for n, L in layers.items() if all(L["phases"].get(p) for p in ("approach", "carry", "release"))]
+
+    def ph(n, p):
+        return layers[n]["phases"][p]
+
+    def residual(n, p):
+        return 1.0 - ph(n, p)["captured_memory"]
+
+    under = [n for n in names if residual(n, "release") > RESIDUAL_FLOOR
+             and residual(n, "release") >= RESIDUAL_RATIO * max(residual(n, "carry"), residual(n, "approach"))]
+    top = [n for n in names if max((p for p in PHASES if layers[n]["phases"].get(p)),
+                                   key=lambda p: ph(n, p)["change_per_input_energy"]) == "release"]
+    u, t = len(under) > len(names) / 2, len(top) > len(names) / 2
+    reading = {(True, True): "rare-event mechanism: the release is under-covered and most changed "
+                             "(fix: weight the release in the memory)",
+               (False, False): "general leak: no release-specific coverage or change "
+                               "(fix: replay the earlier tasks during the new one)",
+               (True, False): "the release is under-covered, but sausage's change is not concentrated on it",
+               (False, True): "the release is most changed, although covered like the other phases"}[(u, t)]
+
+    def med(key, p, f=lambda v: v):
+        vals = [f(ph(n, p)[key]) for n in names if layers[n]["phases"].get(p)]
+        return float(np.median(vals)) if vals else None
+
+    rel_change = {}
+    for p in PHASES:
+        vals = [ph(n, p)["change_per_input_energy"] / ph(n, "carry")["change_per_input_energy"] for n in names
+                if layers[n]["phases"].get(p) and ph(n, "carry")["change_per_input_energy"] > 0]
+        rel_change[p] = float(np.median(vals)) if vals else None
+    return {"compared_layers": len(names), "release_under_covered": len(under), "release_most_changed": len(top),
+            "reading": reading,
+            "median_residual_memory": {p: med("captured_memory", p, lambda v: 1.0 - v) for p in PHASES},
+            "median_residual_999": {p: med("captured_999", p, lambda v: 1.0 - v) for p in PHASES},
+            "median_in_grape_memory": {p: med("captured_prev", p) for p in PHASES},
+            "median_change_relative_to_carry": rel_change}
+
+
+def memory_carrot(args) -> int:
+    import hashlib
+
+    import torch
+    from flowcl.analysis.projection_diagnostics import output_change
+    from flowcl.analysis.subspace import captured_energy_fraction, extend_basis, load_bases
+    from flowcl.data.tasks import TaskRef
+    from flowcl.train.checkpoint import load_checkpoint
+    from flowcl.train.pipeline import build_dataset
+
+    run = ROOT / CL_RUN
+    stage2 = args.stage2 if args.stage2.is_absolute() else ROOT / args.stage2
+    after_run = stage2.parent.parent
+    log = json.loads((run / "method/gpm_logs_task1.json").read_text())
+    ns, task_key = log["seed_namespace_run_id"], log["task_key"]
+    if task_key != f"piper/{CARROT_TASK}":
+        raise SystemExit(f"task 1 of {CL_RUN} is {task_key}, not carrot")
+
+    def sha(p):
+        return hashlib.sha256(Path(p).read_bytes()).hexdigest()
+
+    resume = json.loads((after_run / "resume.json").read_text())
+    if resume["sha256"] != sha(run / "checkpoints/stage1.pt") or resume["start_stage"] != 2:
+        raise SystemExit(f"{after_run.name} did not resume at stage 2 from {CL_RUN}'s stage1.pt")
+    if resume["method_state"]["sha256"] != sha(run / "method/memory_task1.pt"):
+        raise SystemExit(f"{after_run.name} restored another memory than {CL_RUN}'s memory_task1.pt")
+    prev, _ = load_bases(run / "method/memory_task0.pt")
+    stored, _ = load_bases(run / "method/memory_task1.pt")
+    device = torch.device(args.device)
+    s1 = load_checkpoint(run / "checkpoints/stage1.pt", device=device)
+    s2 = load_checkpoint(stage2, device=torch.device("cpu"))
+    dataset = build_dataset([TaskRef.from_key(task_key)], s1.spec, s1.stats, n_demos=CARROT_DEMOS)
+    if len(dataset) != log["capture_windows"]:
+        raise SystemExit(f"{len(dataset)} windows, the stage-1 capture visited {log['capture_windows']}")
+    phase_ids = phase_ids_for(dataset)
+    cfg, capture, pcap = capture_phase_grams(s1.policy, dataset, phase_ids, ns, task_key, 1,
+                                             log["capture_windows"], device)
+
+    w2 = {e.name: e.module.weight.detach().to("cpu", torch.float64) for e in s2.policy.projectable_layers()}
+    layers, problems = {}, []
+    for entry in s1.policy.projectable_layers():
+        name = entry.name
+        view = capture.primary_view(name)
+        K = capture.accumulators[name].gram[view]
+        Kp = pcap.phase_gram[name][view]
+        M_prev = prev[name].vectors.to(torch.float64)
+        M = stored[name].vectors.to(torch.float64)
+        _, problem = rebuild_problem(M_prev, K, Kp, M, log["memory"][name], view, name, cfg.neg_tol, cfg.rank_tol)
+        if problem:
+            problems.append(problem)
+        M_hi, _ = extend_basis(M_prev, K, HIGHER_EPS, name, neg_tol=cfg.neg_tol, rank_tol=cfg.rank_tol)
+        W1 = entry.module.weight.detach().to("cpu", torch.float64)
+        D = w2[name] - W1
+        P = torch.eye(M.shape[0], dtype=torch.float64) - M @ M.T
+        whole = output_change(D, W1, K, P)
+        free_err = abs(whole["energy"] - whole["sandwiched"]) / max(whole["energy"], 1e-300)
+        if free_err > FREE_SPACE_RTOL:
+            problems.append(f"{name}: sausage's change is not in the free space of memory_task1 ({free_err:.1e})")
+        per = {}
+        for k, phase in enumerate(PHASES):
+            tr = float(torch.trace(Kp[k]))
+            if tr <= 0:
+                per[phase] = None
+                continue
+            per[phase] = {"n": pcap.phase_n[name][view][k], "input_energy": tr,
+                          "captured_prev": captured_energy_fraction(M_prev, Kp[k]),
+                          "captured_memory": captured_energy_fraction(M, Kp[k]),
+                          "captured_999": captured_energy_fraction(M_hi, Kp[k]),
+                          "change_per_input_energy": output_change(D, W1, Kp[k])["energy"] / tr}
+        layers[name] = {"view": view, "d_in": int(K.shape[0]), "rank_memory": int(M.shape[1]),
+                        "rank_999": int(M_hi.shape[1]), "change_relative": whole["relative"],
+                        "free_space_err": free_err, "phases": per}
+    print(f"[memory] carrot: {len(layers) - len(problems)} of {len(layers)} layers rebuilt as stored, with "
+          f"sausage's change in their free space" + ("; MISMATCH:\n  " + "\n  ".join(problems[:10]) if problems
+                                                    else ""), flush=True)
+    summary = carrot_memory_reading(layers)
+    d_in = sum(v["d_in"] for v in layers.values())
+    summary.update({"layers": len(layers), "problems": problems,
+                    "capacity_memory": sum(v["rank_memory"] for v in layers.values()) / d_in,
+                    "capacity_999": sum(v["rank_999"] for v in layers.values()) / d_in})
+    print("[memory] median residual outside memory_task1 by phase: "
+          + "  ".join(f"{p} {v:.4f}" for p, v in summary["median_residual_memory"].items() if v is not None))
+    print("[memory] median residual had carrot been kept at 0.999: "
+          + "  ".join(f"{p} {v:.4f}" for p, v in summary["median_residual_999"].items() if v is not None)
+          + f"  (capacity {summary['capacity_memory']:.2f} -> {summary['capacity_999']:.2f})")
+    print("[memory] median change per unit input energy relative to carry: "
+          + "  ".join(f"{p} {v:.2f}" for p, v in summary["median_change_relative_to_carry"].items() if v is not None))
+    print(f"[memory] release under-covered in {summary['release_under_covered']} and most changed in "
+          f"{summary['release_most_changed']} of {summary['compared_layers']} layers")
+    print(f"[memory] reading: {summary['reading']}")
+    out = after_run / "release_check" / "memory_carrot.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps({"seed_namespace": ns, "task_key": task_key, "memory_run": CL_RUN,
+                               "stage2": str(stage2.relative_to(ROOT)) if stage2.is_relative_to(ROOT) else str(stage2),
+                               "phase_windows": {p: int((phase_ids == k).sum()) for k, p in enumerate(PHASES)},
                                "summary": summary, "layers": layers}, indent=1, default=float) + "\n")
     print(f"[memory] -> {out}")
     return 0 if not problems else 1
@@ -1614,6 +1815,9 @@ def main() -> None:
     d.add_argument("--seeds", type=int, default=16)
     m = sub.add_parser("memory")
     m.add_argument("--device", default="cuda")
+    m.add_argument("--task", choices=("grape", "carrot"), default="grape",
+                   help="grape: the stage-0 memory and carrot's change (2 Dec); carrot: memory_task1 and sausage's")
+    m.add_argument("--stage2", type=Path, default=Path(PAIR_STAGE2), help="carrot: the run after carrot")
     s = sub.add_parser("swap")
     s.add_argument("--device", default="cuda")
     s.add_argument("--seeds", type=int, default=16)

@@ -382,3 +382,66 @@ def test_transitions_late_to_executed_share_by_scene():
     assert t["late_scenes"] == 1
     assert t["executed_to_late"] == pytest.approx(1.0) and t["executed_scenes"] == 1
     assert np.isclose(np.sum(t["matrix"]), 1.0)
+
+
+# ---- memory, carrot ---------------------------------------------------------------------------------------------
+
+def _gram(rng, d, n, scale=None):
+    X = rng.standard_normal((n, d)) * (np.ones(d) if scale is None else scale)
+    import torch
+    return torch.from_numpy(X.T @ X)
+
+
+def test_rebuild_problem_accepts_the_stored_extension_and_flags_any_other():
+    import torch
+    from flowcl.analysis.subspace import extend_basis
+
+    rng = np.random.default_rng(0)
+    scale = np.geomspace(1.0, 1e-3, 12)
+    K0, parts = _gram(rng, 12, 200, scale), [_gram(rng, 12, 40, scale[::-1]) for _ in rc.PHASES]
+    K = sum(parts)
+    M_prev, _ = extend_basis(None, K0, 0.95, "l", neg_tol=1e-8)
+    M, info = extend_basis(M_prev, K, 0.99, "l", neg_tol=1e-8)
+    logged = {"target_fraction": 0.99, "captured_energy_fraction": info["captured_energy_fraction"],
+              "proj_energy_fraction": info["proj_energy_fraction"], "view": "all"}
+    _, problem = rc.rebuild_problem(M_prev, K, parts, M, logged, "all", "l", 1e-8, None)
+    assert problem is None
+    M_other, _ = extend_basis(M_prev, K, 0.9, "l", neg_tol=1e-8)
+    assert "rank" in rc.rebuild_problem(M_prev, K, parts, M_other, logged, "all", "l", 1e-8, None)[1]
+    assert rc.rebuild_problem(M_prev, K, parts[:-1], M, logged, "all", "l", 1e-8, None)[1] is not None
+    assert rc.rebuild_problem(M_prev, K, parts, M, {**logged, "view": "x"}, "all", "l", 1e-8, None)[1] is not None
+    assert torch.is_tensor(M)
+
+
+def _layer(res: dict, change: dict):
+    return {"phases": {p: {"captured_memory": 1.0 - res[p], "captured_999": 1.0 - res[p] / 10,
+                           "captured_prev": 0.9, "change_per_input_energy": change[p], "n": 10}
+                       for p in rc.PHASES}}
+
+
+def test_carrot_memory_reading_follows_the_fixed_rule():
+    flat = {p: 0.01 for p in rc.PHASES}
+    rare_res = {**flat, "release": 0.03}             # 3 x carry's and approach's residual
+    rare_change = {**{p: 1.0 for p in rc.PHASES}, "release": 2.0}
+    carry_change = {**{p: 1.0 for p in rc.PHASES}, "carry": 2.0}
+
+    def reading(layers):
+        return rc.carrot_memory_reading(layers)
+
+    r = reading({f"l{i}": _layer(rare_res, rare_change) for i in range(3)})
+    assert r["reading"].startswith("rare-event") and r["release_under_covered"] == 3 and r["release_most_changed"] == 3
+    assert r["median_change_relative_to_carry"]["release"] == pytest.approx(2.0)
+    assert reading({f"l{i}": _layer(flat, carry_change) for i in range(3)})["reading"].startswith("general leak")
+    assert "not concentrated" in reading({f"l{i}": _layer(rare_res, carry_change) for i in range(3)})["reading"]
+    assert "covered like" in reading({f"l{i}": _layer(flat, rare_change) for i in range(3)})["reading"]
+    # exactly 2 x is under-covered; one layer of three is not a majority
+    r = reading({"a": _layer({**flat, "release": 0.02}, carry_change), "b": _layer(flat, carry_change),
+                 "c": _layer(flat, carry_change)})
+    assert r["release_under_covered"] == 1 and r["reading"].startswith("general leak")
+    # a fully covered layer (every residual 0) is never under-covered
+    zero = {p: 0.0 for p in rc.PHASES}
+    assert reading({"a": _layer(zero, rare_change)})["release_under_covered"] == 0
+    # a layer without release samples is not compared
+    no_rel = _layer(rare_res, rare_change)
+    no_rel["phases"]["release"] = None
+    assert reading({"a": no_rel, "b": _layer(rare_res, rare_change)})["compared_layers"] == 1
