@@ -231,6 +231,19 @@ changes.
       In five scenes, matching the pose removes the day difference.
     - **Leading candidate:** where and how the gripper hovered (higher on 2 Dec; turned 0.5–0.6 rad on 70 and
       73), as the wrist camera sees it. Light is less likely; GPM against day is not separable offline.
+- **Piper third task, sausage in the pan + lid, 3–7 Dec** (`runs/2026-12-07_piper_e999_rollouts.md`; registry
+  `7742e25`; exploratory, ahead of F2–F4).
+  - **Offline (4–7 Dec):** sausage alone and the grape → carrot GPM run resumed onto sausage (e99). After sausage, e99
+    deferred carrot's release (never released 25 → 79 % on carrot's held-out demos); replay was rejected (the user).
+    Three replay-free variants (`7d36009`): e999 and e995 (carrot's memory rebuilt at 0.999 / 0.995), 1x (half the
+    sausage steps). None passes the fixed offline rule (grape worse than e99); e999 alone gains on carrot. The user
+    decided the arm picks among e99, e995 and e999.
+  - **Arm, Mon 7 Dec 13:11–14:57, e999 only (then sausage alone), first run per scene, checked from logs and frames:**
+    **e999 placed 25 of 30**: sausage 8 of 10 (both steps), carrot 9 of 10 (as GPM before sausage on 2 Dec), grape 8
+    of 10 (as GPM before sausage on 2 Dec). **Sausage alone 9 of 10** on the same scenes (one discordant scene).
+    The failures are at the target: holds without release (carrot 27, grape 70, the lid on 76 for sausage alone) and
+    e999's late lid releases (partial openings on 6 of 9 lids, against 2 of 9 for sausage alone).
+  - **Open:** e99 and e995 on the same 30 scenes (the 6 Dec decision); the same-scene instruction test.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
