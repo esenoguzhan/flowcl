@@ -187,6 +187,27 @@ SAUSAGE_PAN_LID = PiperSource(
     held_out=(20, 21, 40, 65, 76, 78, 93, 102, 107, 115),
 )
 SAUSAGE_PAN_LID_LANG = "put the sausage in the pan and cover it with the lid"
+# The fourth task, recorded Mon 7 Dec 2026 15:45-17:14 (four sessions), the LIBERO-Goal push analogue ("push the plate to
+# the front of the stove", with the objects swapped: a plate is too light to push): the carrot task's steel pot is pushed
+# with the gripper shut until it touches a pink plate, on new_grape's white table with its front-camera pose
+# (agilex_piper_table2_336). The first episode was recorded as 'push the pot to the red plate' and relabelled 'pink plate'
+# in the dataset's meta (tasks.parquet, episodes) at the user's request before the rest; one task in all 120.
+# Checked from the data and the front video (7 Dec): the gripper stays shut (0 mm) in every frame; every kept demo ends at
+# the start pose with the pot upright and touching the plate (centre distance 88-127 mm by a carrot_pot homography); the
+# camera stays within 1.7 px of episode 0 on the robot base. Left out: 49 (cut at 9.0 s mid-push, the arm not home). A
+# hand (17, 32, 42, 60, 66, 70, 79, 108, 113) or the operator's head (37, 114) enters the frame only after the arm is
+# home, in frames the end trim drops (each checked around the trim end). Scenes (robot frame): pot x 128-645 mm, y -301 to
+# +265; push direction (pot to plate) away 13, away-left 13, left 12, toward-left 18, toward 14, toward-right 16, right
+# 17, away-right 15 (118 detected); gap to touching median 20 cm (p10 8.7, p90 33).
+# Held out: every 11th demo from 5 with 49 dropped (carrot's rule), fixed before any training (7 Dec): away-left 2, away 2,
+# right 3, toward-left, toward-right, away-right 1 each (no left or toward push among them).
+PUSH_POT = PiperSource(
+    folder="push_pot",
+    sha256="0e1d10b7a34130a8481159c4651f111f3fe9efa04ea1f5b0dba0f30beb57cbc4",
+    exclude=(49,),
+    held_out=(5, 16, 27, 38, 60, 71, 82, 93, 104, 115),
+)
+PUSH_POT_LANG = "push the pot to the pink plate"
 
 
 def _sized_crop(name: str, language: str, sources: tuple[PiperSource, ...], n_episodes: int, size: int,
@@ -410,6 +431,22 @@ TASKS: dict[str, PiperTask] = {
                   "Each demo starts as the reach begins and ends as the arm reaches home. 10 demos held out for unseen "
                   "scenes: demos whose frames show the operator's hand past the mask (never trained on), the 5 farthest "
                   "right of 15 left out; 2 left out for a wrong end. All 109 clean demos train.",
+            embodiment="agilex_piper_table2_336",
+            trim_start_rad=TRIM_START_RAD,
+            trim_end_rad=TRIM_END_RAD,
+        ),
+        # The fourth task with the same recipe, 10 demos held out. Trained alone, and as the fourth task after grape,
+        # carrot and sausage (configs/curriculum/piper_grape_carrot_sausage_push.yaml).
+        PiperTask(
+            name="push_pot_trim2_ho10_336",
+            language=PUSH_POT_LANG,
+            sources=(PUSH_POT,),
+            n_episodes=119,
+            holdout=10,
+            notes="push_pot at 336 x 336 on the second table, masked where the operator and the leader arm are. Each "
+                  "demo starts as the reach begins and ends as the arm reaches home (a hand or head after that is "
+                  "dropped with the hold). 10 demos held out (every 11th from 5, 49 dropped) for unseen scenes; episode "
+                  "49 left out (cut off mid-push). 109 demos train.",
             embodiment="agilex_piper_table2_336",
             trim_start_rad=TRIM_START_RAD,
             trim_end_rad=TRIM_END_RAD,

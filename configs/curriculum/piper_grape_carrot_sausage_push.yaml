@@ -1,0 +1,32 @@
+# Piper, four tasks on the second table (7 Dec 2026): grape, then carrot, then the sausage-pan-lid task, then pushing the pot
+# to the pink plate.
+#
+# Stages 0-2 are piper_grape_carrot_sausage's, unchanged, so its runs resume here at stage 3 (run_continual --resume-run
+# results/piper_cl/piper_grape_carrot_sausage__<method>__seed0 --start-stage 3): the weights and frozen stats of stage 2,
+# the method's state (GPM: grape's, carrot's and sausage's memories) and the seed namespace piper_grape_carrot__seq_ft__seed0.
+# Stage 3 trains the push task on its 109 demos for 1 x the recipe's steps (36,200): its 17,037 trimmed training frames
+# give 45,000 x 17,037 / 28,710 = 26,700 steps for shift8's ~100 passes, rounded to a whole multiple of carrot's stage, as
+# the sausage stage was. Its 10 held-out demos (registry push_pot_trim2_ho10_336) are never trained on. No simulator:
+# --no-eval, judged by the offline checks and on the arm.
+name: piper_grape_carrot_sausage_push
+
+description: >
+  Four tasks from the same home pose on the same table: a purple grape onto a blue plate, a carrot
+  into a steel pot, a sausage into a small steel pan covered with the pan's lid, then the carrot's
+  pot pushed, gripper shut, until it touches a pink plate.
+
+expectation: >
+  GPM should keep grape, carrot and sausage while learning to push in what is left of the free
+  subspace (little, after the sausage stage), at some cost to push against a push-only policy.
+
+tasks:
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+  - task_key: piper/carrot_pot_trim2_ho10_336
+    n_demos: 103
+  - task_key: piper/sausage_pan_lid_trim2_ho10_336
+    n_demos: 109
+    steps_factor: 2
+  - task_key: piper/push_pot_trim2_ho10_336
+    n_demos: 109
+    steps_factor: 1

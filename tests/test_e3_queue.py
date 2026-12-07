@@ -54,8 +54,8 @@ E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_ne90_s
 
 
 def test_scripts_parse():
-    for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_window.sh", "queue_relaunch.sh", "lib_window.sh",
-              "queue_e3_smoke.sh"):
+    for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_piper_push.sh", "queue_window.sh",
+              "queue_relaunch.sh", "lib_window.sh", "queue_e3_smoke.sh"):
         assert subprocess.run(["bash", "-n", str(ROOT / "scripts" / s)]).returncode == 0, s
 
 
@@ -156,6 +156,40 @@ def test_piper_queue_stops_at_the_deadline(tmp_path):
     done, log = dry(tmp_path, "queue_piper_sausage.sh", ["--deadline", iso(10)])
     assert done.returncode == 0
     assert started(log) == [] and "QUEUE STOPPED (deadline)" in log
+
+
+# ---- the Piper push queue (7 Dec 2026): push alone, push as GPM e999's fourth stage --------------------------------
+
+PUSH_ORDER = ["train_alone", "train_gpm", "offline_alone", "relight_alone", "offline_gpm_push", "relight_gpm_push",
+              "offline_gpm_sausage", "relight_gpm_sausage", "offline_gpm_grape", "relight_gpm_grape", "start_gpm_grape",
+              "offline_gpm_carrot", "relight_gpm_carrot", "release_pair"]
+
+
+def test_push_queue_trains_both_first_then_checks(tmp_path):
+    done, log = dry(tmp_path, "queue_piper_push.sh", ["--deadline", iso(1000)])
+    assert done.returncode == 0, log
+    assert started(log) == PUSH_ORDER and "QUEUE DONE ok" in log
+    assert "--start-stage 3" in log and "--method gpm_e999" in log and "--comparison after push" in log
+
+
+def test_push_queue_stops_at_the_deadline(tmp_path):
+    done, log = dry(tmp_path, "queue_piper_push.sh", ["--deadline", iso(5)])
+    assert done.returncode == 0
+    assert started(log) == [] and "QUEUE STOPPED (deadline)" in log
+
+
+def test_push_curriculum_extends_sausage_and_the_registry_entry():
+    from flowcl.data.curriculum import load_curriculum
+    from flowcl.data.piper_tasks import get_task
+
+    three, four = load_curriculum("piper_grape_carrot_sausage"), load_curriculum("piper_grape_carrot_sausage_push")
+    assert [s.record() for s in four.stages[:3]] == [s.record() for s in three.stages]
+    assert four.stages[3].task_key == "piper/push_pot_trim2_ho10_336" and four.stages[3].steps_factor == 1
+    task = get_task("push_pot_trim2_ho10_336")
+    (src,) = task.sources
+    assert four.stages[3].n_demos == task.n_train == 109 and task.holdout == len(src.held_out) == 10
+    assert not set(src.held_out) & set(src.exclude) and src.exclude == (49,) and task.n_episodes == 120 - len(src.exclude)
+    assert task.embodiment == "agilex_piper_table2_336" and task.trim_start_rad and task.trim_end_rad
 
 
 def test_window_runs_piper_then_e3_and_an_e3_failure_does_not_touch_piper(tmp_path):
