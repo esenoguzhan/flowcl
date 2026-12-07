@@ -53,6 +53,37 @@ shows every second frame the policy received (one every 1.07 s), at 4x. Records:
 [carrot](docs/runs/2026-12-02_piper_carrot_rollouts.md) and
 [grape retention](docs/runs/2026-12-02_piper_grape_retention.md).</sub>
 
+![A sausage-only policy putting a sausage in a pan and covering it with the lid in ten scenes it never saw in training, nine of them successfully](docs/assets/piper_sausage_only_9of10.gif)
+
+<sub>**A third task, with two steps, trained on its own.** The same recipe trained on 109
+demonstrations of *put the sausage in the pan and cover it with the lid*, recorded on the same
+table: grasp the sausage and drop it in the pan, then grasp the lid by its knob and put it on the
+pan. On its ten held-out scenes, one run each, it did both steps in 9 of 10, and it put the sausage
+in the pan every time. In scene 5, where the pan stands by the robot's base, it carried the lid over
+the pan and held it there without letting go until the 60 s limit. Same time-lapse as the grape and
+carrot clips. Record: [three tasks on the arm](docs/runs/2026-12-07_piper_e999_rollouts.md).</sub>
+
+![One checkpoint that learned grape, then carrot, then sausage, doing all three tasks on held-out scenes: sausage 8 of 10, carrot 9 of 10, grape 8 of 10](docs/assets/piper_e999_three_tasks.gif)
+
+<sub>**Continual learning on hardware: one checkpoint, three tasks.** The two-task checkpoint above,
+trained further on the sausage demonstrations only, under GPM. Before the sausage stage, the
+subspace protected for carrot was rebuilt with a stricter threshold (99.9 % of carrot's input energy
+instead of 99 %): offline, at 99 % the sausage stage delayed the carrot release on most held-out
+carrot demonstrations. The same checkpoint then ran all three tasks, each in its own held-out scenes
+with its own instruction, one run per scene. It did both sausage steps in 8 of 10 (the sausage-only
+policy: 9 of 10), and placed the carrot in 9 of 10 and the grape in 8 of 10, the same counts as
+before the sausage stage. Sausage 3: it pinched the lid's knob and never lifted the lid. Sausage 5:
+it let go of the lid off-centre, and the lid ended tilted on the rim. Carrot 3 and grape 9: it
+carried the object to its target and never let go before the 60 s limit, on the same scenes as
+before sausage; grape 4, held before sausage, it now placed. Grape 8: a finger knocked the grape
+away as the gripper opened, and the operator stopped the run. It also hesitated over the lid: on six
+of nine lids it opened partway and closed again before letting go (the sausage-only policy: two of
+nine). This checkpoint is one of three variants trained; it ran first because only it improved the
+carrot release offline, and the other two have not run on the arm. With one run per scene and one
+seed, the counts do not tell the models apart, and carrot and grape are compared across days and
+light. This clip shows every third frame the policy received (one every 1.6 s), at 4x. Record:
+[three tasks on the arm](docs/runs/2026-12-07_piper_e999_rollouts.md).</sub>
+
 ## Main result: forgetting, and what protects against it
 
 ![Final checkpoints of three methods rolled out on all four tasks](docs/assets/forgetting_grid.gif)
