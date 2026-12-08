@@ -6,7 +6,8 @@
 #     a run cut there is moved aside at the next launch and redone.
 # One exclusive GPU lock (flock on results/gpu_window/gpu.lock) is held by whoever uses the GPU: the window (its child queues
 # inherit it and set GPU_LOCK_HELD=1), a standalone queue, the E3 smoke, the policy server. The kernel releases it on exit.
-# Testing: QUEUE_DRY_RUN=1 (commands logged, a step's done file created on success), QUEUE_FAIL_STEP=<name>,
+# Testing: QUEUE_DRY_RUN=1 (commands logged, a step's done file created on success), QUEUE_FAIL_STEP=<name> (fails every
+# time), QUEUE_FAIL_ONCE=<name> (fails the first time in a launch, then succeeds, as a retry would),
 # QUEUE_NOW=<epoch seconds> (a fixed clock), QUEUE_LOG_ROOT.
 
 START_MARGIN_S=900
@@ -82,7 +83,9 @@ bounded() {
     local rc
     if [ "${QUEUE_DRY_RUN:-0}" = "1" ]; then
         echo "$*" > "$LOGDIR/$name.log"
-        if [ "${QUEUE_FAIL_STEP:-}" = "$name" ]; then rc=1; else rc=0; mkdir -p "$(dirname "$done_file")"; touch "$done_file"; fi
+        if [ "${QUEUE_FAIL_STEP:-}" = "$name" ] || { [ "${QUEUE_FAIL_ONCE:-}" = "$name" ] && [ ! -e "$LOGDIR/.failed_once_$name" ] \
+                && touch "$LOGDIR/.failed_once_$name"; }; then rc=1
+        else rc=0; mkdir -p "$(dirname "$done_file")"; touch "$done_file"; fi
     else
         timeout --signal=INT --kill-after=120 "$limit" "$@" > "$LOGDIR/$name.log" 2>&1
         rc=$?

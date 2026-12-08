@@ -1771,23 +1771,41 @@ def pair_demos(loaded: dict, task_name: str, n_seeds: int, device, comparison: s
     return out
 
 
+PAIR_TASKS = {"grape": GRAPE_TASK, "carrot": CARROT_TASK}
+
+
+def pair_plan(tasks: list[str]) -> dict:
+    """What ``pair --tasks`` runs: grape's logged arm requests only when grape is asked for (a model that has not
+    learned grape yet, e.g. a stage before grape's, has no grape release to compare), and each asked task's demos."""
+    unknown = sorted(set(tasks) - set(PAIR_TASKS))
+    if unknown or not tasks:
+        raise ValueError(f"pair --tasks takes {sorted(PAIR_TASKS)}, got {tasks}")
+    order = [t for t in PAIR_TASKS if t in tasks]
+    return {"logged_grape": "grape" in order, "demo_tasks": [PAIR_TASKS[t] for t in order]}
+
+
 def cmd_pair(args) -> int:
     import torch
     from flowcl.train.checkpoint import load_checkpoint
 
-    crfs = {name: served_requests(name)[1] for name in SETS}
-    if len(set(crfs.values())) != 1:
-        raise SystemExit(f"the two days ran with different video CRFs {crfs}")
-    crf = crfs["gpm"]
+    plan = pair_plan(args.tasks)
     ckpts = {"stage1": str(args.stage1), "stage2": str(args.stage2)}
-    svcs = {m: service(ck, GRAPE_TASK, crf, args.device) for m, ck in ckpts.items()}
     seeds = list(range(args.seeds))
     result = {"checkpoints": ckpts, "comparison": args.comparison, "seeds": args.seeds, "classes": list(CLASSES),
-              "p_executed": P_EXECUTED, "logged_grape": pair_logged(svcs, seeds, args.reps, args.comparison)}
-    del svcs
+              "p_executed": P_EXECUTED, "tasks": [t for t in PAIR_TASKS if t in args.tasks]}
+    if plan["logged_grape"]:
+        crfs = {name: served_requests(name)[1] for name in SETS}
+        if len(set(crfs.values())) != 1:
+            raise SystemExit(f"the two days ran with different video CRFs {crfs}")
+        crf = crfs["gpm"]
+        svcs = {m: service(ck, GRAPE_TASK, crf, args.device) for m, ck in ckpts.items()}
+        result["logged_grape"] = pair_logged(svcs, seeds, args.reps, args.comparison)
+        del svcs
+    else:
+        result["logged_grape"] = {}
     device = torch.device(args.device)
     loaded = {m: load_checkpoint(ROOT / ck, device=device) for m, ck in ckpts.items()}
-    result["demos"] = {t: pair_demos(loaded, t, args.seeds, device, args.comparison) for t in (GRAPE_TASK, CARROT_TASK)}
+    result["demos"] = {t: pair_demos(loaded, t, args.seeds, device, args.comparison) for t in plan["demo_tasks"]}
     for day, r in result["logged_grape"].items():
         e = r["paired"]["executed_stage2_minus_stage1"]
         print(f"[pair] grape {day}: executed stage1 {r['shares']['stage1']['executed']:.3f} stage2 "
@@ -1840,6 +1858,8 @@ def main() -> None:
     q.add_argument("--stage2", type=Path, default=Path(PAIR_STAGE2))
     q.add_argument("--comparison", default=PAIR_COMPARISON,
                    help="what 'worse' is against in the reading (e.g. 'than e99' with e99's stage 2 as --stage1)")
+    q.add_argument("--tasks", nargs="+", choices=sorted(PAIR_TASKS), default=list(PAIR_TASKS),
+                   help="tasks to compare (default both); without grape, grape's logged arm requests are skipped too")
     q.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
     sys.exit({"calibrate": cmd_calibrate, "replay": cmd_replay, "demos": cmd_demos,

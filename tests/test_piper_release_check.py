@@ -445,3 +445,26 @@ def test_carrot_memory_reading_follows_the_fixed_rule():
     no_rel = _layer(rare_res, rare_change)
     no_rel["phases"]["release"] = None
     assert reading({"a": no_rel, "b": _layer(rare_res, rare_change)})["compared_layers"] == 1
+
+
+# ---- pair --tasks (8 Dec 2026): the reverse pot_stove run compares carrot only (grape is learned last) --------------
+
+def test_pair_plan_runs_grape_logged_requests_only_with_grape():
+    assert rc.pair_plan(["grape", "carrot"]) == {"logged_grape": True, "demo_tasks": [rc.GRAPE_TASK, rc.CARROT_TASK]}
+    assert rc.pair_plan(["carrot"]) == {"logged_grape": False, "demo_tasks": [rc.CARROT_TASK]}
+    assert rc.pair_plan(["carrot", "grape"])["demo_tasks"] == [rc.GRAPE_TASK, rc.CARROT_TASK]
+    for bad in ([], ["onion"]):
+        with pytest.raises(ValueError):
+            rc.pair_plan(bad)
+
+
+def test_pair_cli_takes_tasks_and_defaults_to_both():
+    import subprocess
+    import sys
+
+    script = str(ROOT / "scripts/hw/piper_release_check.py")
+    out = subprocess.run([sys.executable, script, "pair", "--tasks", "onion", "--out", "x.json"], capture_output=True,
+                         text=True)
+    assert out.returncode == 2 and "--tasks" in out.stderr
+    helptext = subprocess.run([sys.executable, script, "pair", "--help"], capture_output=True, text=True).stdout
+    assert "--tasks" in helptext and "{carrot,grape}" in helptext

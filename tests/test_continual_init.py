@@ -166,3 +166,79 @@ def test_cli_requires_no_eval_and_no_t1_check_with_an_init_checkpoint():
            "--init-stage0-checkpoint", "x.pt", "--no-eval"]
     out = subprocess.run(cmd, capture_output=True, text=True)
     assert out.returncode == 2 and "--no-t1-check" in out.stderr
+
+
+# ---- 8 Dec 2026: the reverse pot_stove run's shape (scripts/queue_piper_potstove.sh) --------------------------------
+# Stage 0 adopted, a 2 x steps stage right after it, then two recoveries: a run that died in stage 2 resumed from its
+# stage1.pt, and that resumed run, dying in stage 3, resumed from its stage2.pt. Every stage checkpoint must stay
+# reachable through the resume chain (scripts/hw/piper_stage_checkpoint.py), stage 0's adopted checkpoint must still be
+# readable two links back, and the twice-resumed result must be the uninterrupted run's.
+
+BBQ = "libero_object/pick_up_the_bbq_sauce_and_place_it_in_the_basket"
+KETCHUP = "libero_object/pick_up_the_ketchup_and_place_it_in_the_basket"
+
+
+def four():
+    return load_curriculum({"name": "test_init_four", "tasks": [
+        {"task_key": MILK, "n_demos": 1}, {"task_key": SAUCE, "n_demos": 1, "steps_factor": 2},
+        {"task_key": BBQ, "n_demos": 1}, {"task_key": KETCHUP, "n_demos": 1}]})
+
+
+def died_in_stage(run, k):
+    """Remove what stages >= k wrote, as if the run had died during stage k."""
+    import re
+
+    for path in sorted(run.rglob("*"), reverse=True):
+        m = re.search(r"(?:stage|task)(\d+)", path.name)
+        if path.is_file() and (path.name == "result.json" or (m and int(m.group(1)) >= k)):
+            path.unlink()
+
+
+def stage_helper(*args) -> str:
+    import subprocess
+    import sys
+
+    out = subprocess.run([sys.executable, str(repo_root() / "scripts/hw/piper_stage_checkpoint.py"), *map(str, args)],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def test_adopted_stage0_a_double_stage_and_two_recoveries(tmp_path, dataset_dir):
+    import shutil
+
+    cfg = OmegaConf.load(repo_root() / "configs" / "analysis" / "subspace.yaml")
+    cfg.min_samples_per_dim = 0.01
+    cfg.num_workers = 0
+    capture = tmp_path / "capture.yaml"
+    OmegaConf.save(cfg, capture)
+    common = dict(method_name="gpm", method_kwargs={"update_memory": True, "capture_config": str(capture),
+                                                    "log_interval": 1, "eps_later": 0.999},
+                  spec=load_embodiment_spec("libero_franka"), policy_config=TINY_POLICY, train_cfg=tiny_cfg(),
+                  eval_cfg=EvalConfig(n_episodes=1), seed=0, dataset_dir=dataset_dir, pretrained=False,
+                  evaluate=False, probe_every=1)
+    init = single_task_checkpoint(tmp_path / "single", dataset_dir)
+    full = tmp_path / "full" / run_continual(four(), results_root=tmp_path / "full", init_checkpoint=init,
+                                             **common).run_id
+    steps = [json.loads((full / "train" / f"stage{k}_record.json").read_text())["steps"] for k in (1, 2, 3)]
+    assert steps == [4, 2, 2]                                   # stage 1 trains 2 x the recipe's 2 steps
+
+    a = tmp_path / "interrupted" / "a"                          # died in stage 2
+    shutil.copytree(full, a)
+    died_in_stage(a, 2)
+    first = tmp_path / "r1" / run_continual(four(), results_root=tmp_path / "r1", resume_run=a, start_stage=2,
+                                            **common).run_id
+    b = tmp_path / "interrupted" / "b"                          # the resumed run died in stage 3
+    shutil.move(first, b)
+    died_in_stage(b, 3)
+    c = tmp_path / "r2" / run_continual(four(), results_root=tmp_path / "r2", resume_run=b, start_stage=3,
+                                        **common).run_id
+
+    assert not (c / "checkpoints" / "stage1.pt").exists()      # a resume does not copy earlier checkpoints
+    owners = {0: a, 1: a, 2: b, 3: c}
+    for k, owner in owners.items():
+        assert stage_helper("path", c, k) == str(owner / "checkpoints" / f"stage{k}.pt")
+    assert stage_helper("available", c, 4).splitlines() == [f"{k} {owners[k]}" for k in (3, 2, 1, 0)]
+    assert stage_helper("init-sha", c) == file_sha256(init)    # stage 0's record, two links back
+    mine = torch.load(c / "checkpoints" / "stage3.pt", weights_only=False)["state_dict"]
+    theirs = torch.load(full / "checkpoints" / "stage3.pt", weights_only=False)["state_dict"]
+    assert all(torch.equal(mine[k], theirs[k]) for k in theirs)

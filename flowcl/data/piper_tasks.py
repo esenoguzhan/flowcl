@@ -208,6 +208,28 @@ PUSH_POT = PiperSource(
     held_out=(5, 16, 27, 38, 60, 71, 82, 93, 104, 115),
 )
 PUSH_POT_LANG = "push the pot to the pink plate"
+# The fifth task, recorded Tue 8 Dec 2026 13:46-15:40 (four sessions, 120 demos), after push was parked (3 of 10 on the
+# arm): the carrot task's steel pot is picked up by its rim and put on a small round steel "stove", on new_grape's white
+# table with its front-camera pose (agilex_piper_table2_336). One task label in all 120.
+# Checked from the data and the front video (8 Dec, results/piper_dataset_checks/pot_stove_2026-12-08/): every demo opens
+# the gripper once before the grasp and once to release (no re-grasp), holds the rim at 3.9-9.2 mm, releases 141-166 mm
+# up, and ends at the start pose (within 0.023 rad); 13.0-21.9 s. Each first frame is within 0.24 px (ECC, objects masked)
+# of the median first frame, which is within 0.1 px of carrot_pot's and push_pot's. A hand or head (39, 63, 64, 66, 92,
+# 94) enters only after the arm is home, in frames the end trim drops (each checked against the trim's cut). Left out:
+# 109, where the operator's hand and the leader's gripper cross the mask's slanted edge in kept frames 66-78 (the only
+# demo with skin past the mask while the arm moves; the 40-150 px hits elsewhere are the arm's orange label, viewed).
+# Scenes (robot frame, the gripper at grasp and release): pot x 113-558 mm, y -315 to +202; stove x 107-562, y -335 to
+# +166; carry 82-440 mm (median 229); carry direction away 15, away-left 16, left 15, toward-left 11, toward 13,
+# toward-right 20, right 15, away-right 14. Pots on the robot's left (y > 50) are the thin side (14).
+# Held out: every 11th demo from 5, the first ten (carrot's and push's rule; 115 trains), fixed before any training
+# (8 Dec): away-left, left, toward, toward-right and away-right 2 each; pots x 113-486 on both sides.
+POT_STOVE = PiperSource(
+    folder="pot_stove",
+    sha256="4bec32e743d8f85a64dbbe87746c1fc8a3a05e643c7db8bd6b4232ac861c68bc",
+    exclude=(109,),
+    held_out=(5, 16, 27, 38, 49, 60, 71, 82, 93, 104),
+)
+POT_STOVE_LANG = "pick up the pot and put it on the stove"
 
 
 def _sized_crop(name: str, language: str, sources: tuple[PiperSource, ...], n_episodes: int, size: int,
@@ -447,6 +469,23 @@ TASKS: dict[str, PiperTask] = {
                   "demo starts as the reach begins and ends as the arm reaches home (a hand or head after that is "
                   "dropped with the hold). 10 demos held out (every 11th from 5, 49 dropped) for unseen scenes; episode "
                   "49 left out (cut off mid-push). 109 demos train.",
+            embodiment="agilex_piper_table2_336",
+            trim_start_rad=TRIM_START_RAD,
+            trim_end_rad=TRIM_END_RAD,
+        ),
+        # The fifth task with the same recipe, 10 demos held out. Trained alone; as the fourth task after grape, carrot
+        # and sausage (configs/curriculum/piper_grape_carrot_sausage_potstove.yaml); and first, before sausage, carrot
+        # and grape (configs/curriculum/piper_potstove_sausage_carrot_grape.yaml).
+        PiperTask(
+            name="pot_stove_trim2_ho10_336",
+            language=POT_STOVE_LANG,
+            sources=(POT_STOVE,),
+            n_episodes=119,
+            holdout=10,
+            notes="pot_stove at 336 x 336 on the second table, masked where the operator and the leader arm are. Each "
+                  "demo starts as the reach begins and ends as the arm reaches home (a hand or head after that is "
+                  "dropped with the hold). 10 demos held out (every 11th from 5, the first ten) for unseen scenes; "
+                  "episode 109 left out (hand past the mask while the arm moves). 109 demos train.",
             embodiment="agilex_piper_table2_336",
             trim_start_rad=TRIM_START_RAD,
             trim_end_rad=TRIM_END_RAD,

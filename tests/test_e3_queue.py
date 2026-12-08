@@ -54,7 +54,8 @@ E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_ne90_s
 
 
 def test_scripts_parse():
-    for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_piper_push.sh", "queue_window.sh",
+    for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_piper_push.sh",
+              "queue_piper_potstove.sh", "queue_window.sh",
               "queue_relaunch.sh", "lib_window.sh", "queue_e3_smoke.sh"):
         assert subprocess.run(["bash", "-n", str(ROOT / "scripts" / s)]).returncode == 0, s
 
@@ -395,3 +396,176 @@ def test_pair_reading_names_its_comparison_and_the_cli_takes_stage1(monkeypatch)
     with pytest.raises(SystemExit):
         rc.main()
     assert str(seen["stage1"]) == "a.pt" and seen["comparison"] == "than e99"
+
+
+# ---- the Piper pot_stove queue (8 Dec 2026): alone, forward GPM e999 stage 3, the gated and recoverable reverse run ----
+
+POT_FWD_CHECKS = ["offline_fwd_pot", "relight_fwd_pot", "offline_fwd_sausage", "relight_fwd_sausage", "offline_fwd_grape",
+                  "relight_fwd_grape", "start_fwd_grape", "offline_fwd_carrot", "relight_fwd_carrot", "release_pair_fwd"]
+POT_REV_CHECKS = ["offline_rev_s1_pot", "offline_rev_s1_sausage", "offline_rev_s2_pot", "offline_rev_s2_sausage",
+                  "offline_rev_s2_carrot", "offline_rev_s3_pot", "offline_rev_s3_sausage", "offline_rev_s3_carrot",
+                  "offline_rev_s3_grape", "relight_rev_pot", "relight_rev_sausage", "relight_rev_carrot",
+                  "relight_rev_grape", "start_rev_grape", "release_pair_rev"]
+POT_ORDER = ["train_alone", "train_fwd", "offline_alone", "relight_alone", *POT_FWD_CHECKS, "stats_fit", "train_rev",
+             *POT_REV_CHECKS]
+POT_REV = "res/piper_cl/piper_potstove_sausage_carrot_grape__gpm_projected_adam_e999__seed0"
+POT_ALONE_CK = "res/piper_potstove/shift8/single__piper__pot_stove_trim2_ho10_336__seed0/checkpoints/final.pt"
+
+
+def pot(tmp_path, hours, logs="logs", **env_extra):
+    """One dry launch of queue_piper_potstove.sh with its own log root; returns (process, queue.log, step logs)."""
+    root = tmp_path / logs
+    env = {**os.environ, "QUEUE_DRY_RUN": "1", "QUEUE_NOW": str(NOW), "QUEUE_LOG_ROOT": str(root),
+           "QUEUE_RESULTS_ROOT": str(tmp_path / "res"), "GPU_LOCK_FILE": str(tmp_path / "gpu.lock"),
+           **{k: str(v) for k, v in env_extra.items()}}
+    env.pop("GPU_LOCK_HELD", None)
+    done = subprocess.run(["bash", str(ROOT / "scripts" / "queue_piper_potstove.sh"), "--deadline", iso(hours)], env=env,
+                          capture_output=True, text=True, timeout=300)
+    (qdir,) = sorted(root.glob("queue_*"))
+    steps = {p.stem: p.read_text() for p in qdir.glob("*.log") if p.name != "queue.log"}
+    return done, (qdir / "queue.log").read_text(), steps
+
+
+def sha(data: bytes) -> str:
+    import hashlib
+    return hashlib.sha256(data).hexdigest()
+
+
+def helper(*args) -> str:
+    import sys
+    out = subprocess.run([sys.executable, str(ROOT / "scripts/hw/piper_stage_checkpoint.py"), *map(str, args)],
+                         capture_output=True, text=True, check=True)
+    return out.stdout.strip()
+
+
+def partial_reverse(tmp_path, stages, init: bytes, alone: bytes = b"alone-v1"):
+    """A reverse run that died after ``stages`` (stage checkpoints present), stage 0 adopted from ``init``."""
+    ck = tmp_path / POT_ALONE_CK
+    ck.parent.mkdir(parents=True, exist_ok=True)
+    ck.write_bytes(alone)
+    rev = tmp_path / POT_REV
+    (rev / "checkpoints").mkdir(parents=True)
+    (rev / "train").mkdir()
+    for k in stages:
+        (rev / "checkpoints" / f"stage{k}.pt").write_bytes(f"stage{k}".encode())
+    (rev / "train" / "stage0_record.json").write_text(json.dumps({"init_checkpoint": {"sha256": sha(init)}}))
+    return rev
+
+
+def test_potstove_queue_runs_alone_forward_then_the_gated_reverse(tmp_path):
+    done, log, steps = pot(tmp_path, 1000)
+    assert done.returncode == 0, log
+    assert started(log) == POT_ORDER and "QUEUE DONE ok" in log
+    assert "--start-stage 3" in steps["train_fwd"] and "--comparison after pot_stove" in steps["release_pair_fwd"]
+    rev = steps["train_rev"]
+    for arg in ("--curriculum piper_potstove_sausage_carrot_grape", "--method gpm_e999", "--embodiment agilex_piper_table2_336",
+                "--policy flowpolicy_base_t1300", "--steps-per-task 36200", "--amp", "--augment-shift-px 8",
+                "--init-stage0-checkpoint", "--no-eval", "--no-t1-check"):
+        assert arg in rev, arg
+    assert "25.50 h with checks" in log
+    assert "--tasks carrot" in steps["release_pair_rev"] and "after grape" in steps["release_pair_rev"]
+    assert "stage1.pt" in steps["offline_rev_s1_pot"] and "stage3.pt" in steps["offline_rev_s3_grape"]
+
+
+def test_potstove_queue_stops_at_the_deadline(tmp_path):
+    done, log, _ = pot(tmp_path, 5)
+    assert done.returncode == 0 and started(log) == [] and "QUEUE STOPPED (deadline)" in log
+
+
+def test_potstove_reverse_is_admitted_only_with_its_checks(tmp_path):
+    # training alone (24.3 h + the 15 min margin) would fit in 25 h; with its checks (25.5 h) it does not
+    done, log, _ = pot(tmp_path / "a", 25.0)
+    assert "train_rev" not in started(log) and "STOP before train_rev: 25.50 h" in log
+    assert "QUEUE STOPPED (deadline)" in log and started(log)[:-1] == POT_ORDER[:started(log).index("stats_fit")]
+    done, log, _ = pot(tmp_path / "b", 26.0)
+    assert "train_rev" in started(log)
+
+
+def test_potstove_failed_stats_report_never_admits_the_reverse_run(tmp_path):
+    done, log, _ = pot(tmp_path, 1000, "l1", QUEUE_FAIL_STEP="stats_fit")
+    assert done.returncode == 1 and "train_rev" not in started(log) and "stats gate FAILED" in log
+    assert "QUEUE DONE FAILED: stats_gate" in log
+    report = tmp_path / "res/piper_potstove/stats_fit_rev.json"
+    assert report.read_text().startswith("failed ")
+    done, log, _ = pot(tmp_path, 1000, "l2", QUEUE_FAIL_STEP="stats_fit")   # the failed report is not trusted
+    assert "stats_fit" in started(log) and "train_rev" not in started(log)
+    done, log, _ = pot(tmp_path, 1000, "l3")
+    assert done.returncode == 0 and "stats_fit" in started(log) and "train_rev" in started(log)
+
+
+def test_potstove_gate_reruns_when_the_alone_checkpoint_changes(tmp_path):
+    done, log, _ = pot(tmp_path, 14, "l1")                 # the reverse run does not fit; the gate passes
+    assert "stats gate: passed" in log and "train_rev" not in started(log)
+    done, log, _ = pot(tmp_path, 14, "l2")
+    assert "stats gate: a valid pass" in log and "stats_fit" not in started(log)
+    (tmp_path / POT_ALONE_CK).write_bytes(b"retrained")    # an alone retry wrote another final.pt
+    done, log, _ = pot(tmp_path, 14, "l3")
+    assert "stats_fit" in started(log) and "stats gate: passed" in log
+
+
+def test_potstove_alone_retry_then_gate_then_reverse(tmp_path):
+    done, log, _ = pot(tmp_path, 1000, QUEUE_FAIL_ONCE="train_alone")
+    s = started(log)
+    assert done.returncode == 0 and "QUEUE DONE ok" in log, log
+    assert "SKIP the reverse run: no pot_stove-alone checkpoint yet" in log
+    first, second = [i for i, x in enumerate(s) if x == "train_alone"]
+    assert first < s.index("train_fwd") < second < s.index("stats_fit") < s.index("train_rev")
+    assert s[-len(POT_REV_CHECKS):] == POT_REV_CHECKS
+
+
+def test_potstove_recovers_the_reverse_run_twice_from_its_last_stages(tmp_path):
+    rev = partial_reverse(tmp_path, (0, 1), init=b"alone-v1")
+    done, log, steps = pot(tmp_path, 1000, "l1")
+    assert done.returncode == 0, log
+    assert "recovered, resuming" in log and "--start-stage 2" in steps["train_rev"]
+    assert "13.60 h with checks" in log                      # carrot and grape, their captures, the checks
+    (first,) = sorted((rev.parent / "interrupted").iterdir())
+    assert f"--resume-run {first} " in steps["train_rev"]
+    assert str(first / "checkpoints/stage1.pt") in steps["offline_rev_s1_pot"]   # found through the resume chain
+    assert str(rev / "checkpoints/stage3.pt") in steps["offline_rev_s3_pot"]
+    # the resumed run dies in grape's stage: recover again, from its stage2.pt
+    (rev / "checkpoints" / "stage3.pt").unlink()
+    done, log, steps = pot(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert "--start-stage 3" in steps["train_rev"] and "7.40 h with checks" in log     # grape, its capture, the checks
+    archived = sorted((rev.parent / "interrupted").iterdir())
+    assert len(archived) == 2
+    second = next(a for a in archived if a != first)
+    assert helper("path", rev, 1) == str(first / "checkpoints/stage1.pt")
+    assert helper("path", rev, 2) == str(second / "checkpoints/stage2.pt")
+    assert helper("path", rev, 3) == str(rev / "checkpoints/stage3.pt")
+    assert helper("init-sha", rev) == sha(b"alone-v1")      # read from stage 0's owner, two links back
+    assert f"--stage1 {second / 'checkpoints/stage2.pt'}" in steps["release_pair_rev"]
+
+
+def test_potstove_recovery_falls_back_when_a_resume_is_refused(tmp_path):
+    partial_reverse(tmp_path, (0, 1), init=b"alone-v1")
+    done, log, steps = pot(tmp_path, 1000, QUEUE_FAIL_STEP="resume_check_1")
+    assert "is refused; trying an earlier stage" in log and "--start-stage 1" in steps["train_rev"]
+
+
+def test_potstove_recovery_starts_fresh_when_stage0_is_another_alone_model(tmp_path):
+    rev = partial_reverse(tmp_path, (0, 1, 2), init=b"an older alone model")
+    done, log, steps = pot(tmp_path, 1000)
+    assert "starting fresh" in log and "--init-stage0-checkpoint" in steps["train_rev"]
+    assert "--resume-run" not in steps["train_rev"] and len(list((rev.parent / "interrupted").iterdir())) == 1
+
+
+def test_potstove_curricula_and_the_registry_entry():
+    from flowcl.data.curriculum import load_curriculum
+    from flowcl.data.piper_tasks import get_task
+
+    three = load_curriculum("piper_grape_carrot_sausage")
+    fwd, rev = load_curriculum("piper_grape_carrot_sausage_potstove"), load_curriculum("piper_potstove_sausage_carrot_grape")
+    assert [s.record() for s in fwd.stages[:3]] == [s.record() for s in three.stages]
+    assert fwd.stages[3].task_key == "piper/pot_stove_trim2_ho10_336" and fwd.stages[3].steps_factor == 1
+    assert [s.task_key for s in rev.stages] == [s.task_key for s in fwd.stages][::-1]
+    assert [s.steps_factor for s in rev.stages] == [1, 2, 1, 1]
+    for stage in (*fwd.stages, *rev.stages):
+        assert stage.n_demos == get_task(stage.task_key.split("/", 1)[1]).n_train
+    task = get_task("pot_stove_trim2_ho10_336")
+    (src,) = task.sources
+    assert src.held_out == (5, 16, 27, 38, 49, 60, 71, 82, 93, 104) and src.exclude == (109,)
+    assert not set(src.held_out) & set(src.exclude) and task.n_episodes == 120 - len(src.exclude) == 119
+    assert task.holdout == 10 and task.n_train == 109
+    assert task.embodiment == "agilex_piper_table2_336" and task.trim_start_rad and task.trim_end_rad
