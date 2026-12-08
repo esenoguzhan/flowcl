@@ -259,8 +259,13 @@ changes.
     worse; on grape's logged arm requests late releases turn into none (2 Dec: never 21 → 38 %).
   - **Before the arm:** push alone's gripper std is 0 in its stats (clamped to 1e-6), so any non-zero gripper reading
     would become a huge input: check the first requests.
-  - **Next, the arm:** push alone against GPM `stage3.pt` on push's 10 held-out scenes; sausage with `stage3.pt` against
-    7 Dec's e999 (8 of 10) and sausage alone (9 of 10).
+  - **Arm, Tue 8 Dec 13:24–13:35, push alone** (`runs/2026-12-08_piper_push_rollouts.md`), one run per held-out scene,
+    checked from logs and frames: **pushed to the plate in 3 of 10** (27, 60, 82); the other three tasks' single-task
+    models reached 9–10 of 10 on theirs. In 4 failures the pot was pushed toward the plate and stopped short (16 and 38
+    then faulted on J2); in 3 the arm never pushed it toward the plate. The gripper input was 0 in all 386
+    requests, so the offline gripper concern did not occur.
+  - **The user: push alone is "super worse", no need to test push GPM; on to another task.** Push is parked; GPM
+    `stage3.pt` was not run on the arm (neither push nor the forgetting on the earlier tasks).
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
