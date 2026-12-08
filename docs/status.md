@@ -244,6 +244,23 @@ changes.
     The failures are at the target: holds without release (carrot 27, grape 70, the lid on 76 for sausage alone) and
     e999's late lid releases (partial openings on 6 of 9 lids, against 2 of 9 for sausage alone).
   - **Open:** e99 and e995 on the same 30 scenes (the 6 Dec decision); the same-scene instruction test.
+- **Piper fourth task, push the pot to the pink plate, 7–8 Dec** (`runs/2026-12-08_piper_push_offline.md`; registry
+  `bc9751b`; exploratory, ahead of F2–F4; offline only, no arm run yet).
+  - **Data:** `push_pot`, 120 demos recorded Mon 7 Dec, the gripper shut throughout; 49 left out (cut off), 109 train,
+    10 held out (every 11th from 5). The pot is carrot's; the plate is new.
+  - **Runs (window Mon 17:31 – Tue 05:16, "QUEUE DONE ok"), shift8 recipe, 36,200 steps:** push alone, and the e999
+    model (grape → carrot → sausage, 25 of 30 on the arm on 7 Dec) continued onto push as stage 3.
+  - **Push on its 10 held-out demos:** GPM 0.0374 rad, push alone 0.0433 (holding the last command 0.0509); GPM lower
+    on 8 of 10. The furthest from its baseline of the four tasks (0.73–0.85 of it, against 0.62–0.67).
+  - **The earlier tasks, before → after push:** sausage 0.0243 → **0.0323** (worse on 10 of 10 scenes; now worse than
+    sausage alone, 0.0254), carrot 0.0275 → 0.0312, grape 0.0303 → 0.0327. Relit plausible reach falls for sausage
+    (0.94 → 0.72) and carrot (0.89 → 0.71).
+  - **Release pair check:** carrot's held-out demos "deferral worse" (executed −0.06 [−0.13, −0.01]); grape's demos not
+    worse; on grape's logged arm requests late releases turn into none (2 Dec: never 21 → 38 %).
+  - **Before the arm:** push alone's gripper std is 0 in its stats (clamped to 1e-6), so any non-zero gripper reading
+    would become a huge input: check the first requests.
+  - **Next, the arm:** push alone against GPM `stage3.pt` on push's 10 held-out scenes; sausage with `stage3.pt` against
+    7 Dec's e999 (8 of 10) and sausage alone (9 of 10).
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
