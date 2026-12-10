@@ -123,6 +123,9 @@ def main() -> None:
               f"{meta['task_override']['checkpoint_task']}", flush=True)
     print(f"[serve_piper] start pose {meta['start_pose']}; held out "
           f"{[(h['dataset'], h['episode_index']) for h in meta['held_out']]}", flush=True)
+    for r in meta["held_out_replaced"]:
+        print(f"[serve_piper] ARM SCENE REPLACED: {r['replaced']['dataset']} #{r['replaced']['episode_index']} -> "
+              f"{r['with']['dataset']} #{r['with']['episode_index']} ({r['decided']}): {r['reason']}", flush=True)
     print(f"[serve_piper] logging to {log_dir / 'requests.jsonl'}", flush=True)
     if args.fixed_noise is not None:
         print(f"[serve_piper] FIXED NOISE: every request sampled with seed {args.fixed_noise}", flush=True)

@@ -42,8 +42,9 @@ import torch
 
 from flowcl.data.images import policy_frame
 from flowcl.data.piper_adapter import CAMERA_KEYS, RECORDED_HW, verify_cache
-from flowcl.data.piper_tasks import SUITE, PiperTask, cache_path, get_task
+from flowcl.data.piper_tasks import SUITE, PiperTask, cache_path, get_task, raw_root
 from flowcl.train.checkpoint import load_checkpoint
+from flowcl.utils.libero_paths import repo_root
 
 PROTOCOL = 1
 VIDEO_CRF = 30      # PiperStudio's recorder: lerobot's default, in every Piper dataset so far
@@ -111,6 +112,45 @@ def training_summary(
                      "margin_rad": float(margin_rad), "margin_gripper_m": float(margin_gripper_m)},
         "held_out": held_out,
     }
+
+
+ARM_SCENES = Path("configs") / "piper_arm_scenes.json"
+
+
+def arm_scenes(task: PiperTask, held_out: list[dict], path: Path | None = None,
+               raw: Path | None = None) -> tuple[list[dict], list[dict]]:
+    """The held-out scenes the robot side offers for ``task``, and the replacements made in them.
+
+    The training split never changes: the cache, the offline checks and every checkpoint hold it.
+    ``path`` (default ``configs/piper_arm_scenes.json``) may replace scenes of it for arm sessions
+    only, each by a scene from a dataset the task never trained on, with when and why it was
+    decided. Only the scene list the robot side shows and logs changes; the policy does not.
+    """
+    path = repo_root() / ARM_SCENES if path is None else Path(path)
+    if not path.exists():
+        return list(held_out), []
+    entries = json.loads(path.read_text()).get(task.name) or []
+    scenes = [dict(h) for h in held_out]
+    trained_on = {s.folder for s in task.sources}
+    applied = []
+    for e in entries:
+        old, new = e["replace"], e["with"]
+        old = {"dataset": str(old["dataset"]), "episode_index": int(old["episode_index"])}
+        new = {"dataset": str(new["dataset"]), "episode_index": int(new["episode_index"])}
+        if not e.get("decided") or not e.get("reason"):
+            raise ValueError(f"{path}: {task.name}: a replacement needs 'decided' and 'reason'")
+        if old not in scenes:
+            raise ValueError(f"{path}: {task.name}: {old} is not a held-out scene of the task")
+        if new["dataset"] in trained_on:
+            raise ValueError(f"{path}: {task.name}: {new} is from a dataset the task trains on")
+        if new in scenes:
+            raise ValueError(f"{path}: {task.name}: {new} is already a held-out scene")
+        info = (raw or raw_root()) / new["dataset"] / "meta" / "info.json"
+        if not info.exists() or new["episode_index"] >= int(json.loads(info.read_text())["total_episodes"]):
+            raise ValueError(f"{path}: {task.name}: no episode {new['episode_index']} in {info.parent.parent}")
+        scenes[scenes.index(old)] = new
+        applied.append({"replaced": old, "with": new, "decided": str(e["decided"]), "reason": str(e["reason"])})
+    return scenes, applied
 
 
 def video_crf_arg(text: str) -> int | None:
@@ -186,6 +226,7 @@ class PiperPolicyService:
         video_crf: int | None = None,
         fixed_noise_seed: int | None = None,
         task: str | None = None,
+        arm_scenes_path: Path | None = None,
     ) -> None:
         self.checkpoint = Path(checkpoint)
         self.video_crf = video_crf      # frames go through the recorder's video first; None: as sent
@@ -204,6 +245,8 @@ class PiperPolicyService:
             raise ValueError(f"{checkpoint}: action components {self.spec.action.component_keys}, "
                              f"expected {COMPONENTS}")
         self.summary = training_summary(self.task, n_demos, dataset_dir)
+        # the scenes offered as held out on the arm; the training split stays in summary["held_out"]
+        self.held_out, self.scene_replacements = arm_scenes(self.task, self.summary["held_out"], arm_scenes_path)
         self.sha256 = _sha256(self.checkpoint)
         self.seed = int(seed)
         self.generator = torch.Generator().manual_seed(self.seed)
@@ -251,7 +294,8 @@ class PiperPolicyService:
             "execute_k": act.execute_k,
             "start_pose": self.summary["start_pose"],
             "envelope": self.summary["envelope"],
-            "held_out": self.summary["held_out"],
+            "held_out": self.held_out,
+            "held_out_replaced": self.scene_replacements,
             "n_demos_trained": self.summary["n_demos"],
             "euler_steps": self.policy.euler_steps,
             "server_seed": self.seed,

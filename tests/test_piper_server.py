@@ -32,6 +32,7 @@ from flowcl.deploy.piper_server import (
     PiperPolicyService,
     RequestError,
     VIDEO_CRF,
+    arm_scenes,
     decode_frame,
     make_server,
     task_of,
@@ -378,6 +379,75 @@ def test_a_task_override_must_share_the_checkpoints_embodiment(world):
         mp.setitem(piper_tasks.TASKS, "toy3", other)
         with pytest.raises(ValueError, match="trained as agilex_piper_table2_336"):
             PiperPolicyService(checkpoint, device="cpu", dataset_dir=world.root / "piper", task="toy3")
+
+
+def write_arm_scenes(path, task_name, entries):
+    path.write_text(json.dumps({"_about": "test", task_name: entries}))
+    return path
+
+
+def eval_dataset(raw, name="toy_eval", n=1):
+    (raw / name / "meta").mkdir(parents=True, exist_ok=True)
+    (raw / name / "meta" / "info.json").write_text(json.dumps({"total_episodes": n}))
+
+
+def swap(old=2, new=0, dataset="toy_eval", **extra):
+    return {"replace": {"dataset": "toy", "episode_index": old}, "with": {"dataset": dataset, "episode_index": new},
+            "decided": "2026-12-10", "reason": "test", **extra}
+
+
+def test_arm_scenes_replace_a_held_out_scene_only_in_the_served_list(world, tmp_path):
+    raw = world.root / "raw"
+    eval_dataset(raw)
+    path = write_arm_scenes(tmp_path / "scenes.json", "toy", [swap()])
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setitem(piper_tasks.TASKS, world.task.name, world.task)
+        mp.setenv("FLOWCL_PIPER_RAW", str(raw))
+        checkpoint = world.root / "run" / "checkpoints" / "final.pt"
+        served = PiperPolicyService(checkpoint, device="cpu", dataset_dir=world.root / "piper", arm_scenes_path=path)
+    meta = served.metadata()
+    assert meta["held_out"] == [{"dataset": "toy_eval", "episode_index": 0}]
+    assert meta["held_out_replaced"] == [{"replaced": {"dataset": "toy", "episode_index": 2},
+                                          "with": {"dataset": "toy_eval", "episode_index": 0},
+                                          "decided": "2026-12-10", "reason": "test"}]
+    assert served.summary["held_out"] == [{"dataset": "toy", "episode_index": 2}]  # the training split is unchanged
+    # the policy is the same: same request and seed, same actions
+    a = served.infer(good_request(world, seed=3))["actions"]
+    assert a == world.service.infer(good_request(world, seed=3))["actions"]
+    # without an entry for the task (the repo's file), or without a file, nothing changes
+    assert world.service.metadata()["held_out_replaced"] == []
+    assert arm_scenes(world.task, [{"dataset": "toy", "episode_index": 2}], tmp_path / "none.json") == (
+        [{"dataset": "toy", "episode_index": 2}], [])
+
+
+@pytest.mark.parametrize("entry, message", [
+    (swap(old=1), "not a held-out scene"),
+    (swap(dataset="toy"), "a dataset the task trains on"),
+    (swap(new=5), "no episode 5"),
+    ({**swap(), "reason": ""}, "'decided' and 'reason'"),
+])
+def test_arm_scenes_refuse_a_bad_replacement(world, tmp_path, entry, message):
+    raw = world.root / "raw"
+    eval_dataset(raw)
+    path = write_arm_scenes(tmp_path / "scenes.json", "toy", [entry])
+    with pytest.raises(ValueError, match=message):
+        arm_scenes(world.task, [{"dataset": "toy", "episode_index": 2}], path, raw=raw)
+
+
+def test_the_repo_arm_scenes_file_is_valid_for_its_tasks():
+    from flowcl.deploy.piper_server import ARM_SCENES
+    from flowcl.utils.libero_paths import repo_root
+
+    data = json.loads((repo_root() / ARM_SCENES).read_text())
+    for name, entries in data.items():
+        if name.startswith("_"):
+            continue
+        task = piper_tasks.get_task(name)
+        held = [{"dataset": s.folder, "episode_index": i} for s in task.sources for i in s.held_out]
+        for e in entries:
+            assert {"dataset": e["replace"]["dataset"], "episode_index": e["replace"]["episode_index"]} in held
+            assert e["with"]["dataset"] not in {s.folder for s in task.sources}
+            assert e["decided"] and e["reason"]
 
 
 def test_trained_n_demos_reads_a_single_task_or_a_continual_config(tmp_path):

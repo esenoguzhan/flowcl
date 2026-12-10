@@ -1,0 +1,11 @@
+{
+  "_about": "Arm-session scenes that replace a held-out scene of a Piper task's training split (flowcl/deploy/piper_server.py arm_scenes). The split itself, the cache and the offline checks keep the original scene; only the scene list the policy server offers PiperStudio, and logs in every run's server_metadata (held_out_replaced), changes. A replacement must come from a dataset the task never trained on.",
+  "pot_stove_trim2_ho10_336": [
+    {
+      "replace": {"dataset": "pot_stove", "episode_index": 104},
+      "with": {"dataset": "pot_stove_eval", "episode_index": 0},
+      "decided": "2026-12-10",
+      "reason": "Outside the training data's coverage: its pot is at x 113 mm, the closest to the base of all 120 demos, and no training pot lies within 50 mm of it (nearest 121 mm). Every other held-out scene has at least 2 training examples within 50 mm of both its pot and its stove. pot_stove_eval 0, recorded on 10 Dec inside that coverage (2 training pots and 4 stoves within 50 mm), replaces it. Replaced after pot_stove alone's first arm session, which placed 8 of the original ten."
+    }
+  ]
+}
