@@ -266,6 +266,26 @@ changes.
     requests, so the offline gripper concern did not occur.
   - **The user: push alone is "super worse", no need to test push GPM; on to another task.** Push is parked; GPM
     `stage3.pt` was not run on the arm (neither push nor the forgetting on the earlier tasks).
+- **Piper pot_stove, pick up the pot and put it on the stove, 8–10 Dec** (`runs/2026-12-10_piper_potstove_offline.md`;
+  registry `8699f27`; exploratory, ahead of F2–F4; offline only, no arm run yet).
+  - **Data:** `pot_stove`, 120 demos recorded Tue 8 Dec; 109 left out (hand past the mask), 109 train, 10 held out
+    (raw 5–104, every 11th from 5). Push is in neither curriculum.
+  - **Runs (window Tue 16:37 – Thu 03:44, "QUEUE DONE ok"), shift8 recipe, GPM e999, one seed:**
+    - pot_stove alone (36,200 steps);
+    - forward: e999 (grape → carrot → sausage) continued onto pot_stove as stage 3;
+    - reverse: pot_stove (alone, adopted bit-identically) → sausage → carrot → grape.
+    - The budgets differ between the orders (grape 45,000 forward, 36,200 reverse), so no result is order alone.
+  - **Pot_stove on its 10 held-out demos:** forward 0.0273 rad, alone 0.0304, reverse after all four 0.0324 (holding
+    the last command 0.0474). Forward is lower than alone on only 5 of 10 scenes. Reverse keeps the average, but the
+    opening falls a chunk late on 9 of 10 scenes and the reach direction weakens (cosine 0.40 against 0.73).
+  - **Forward, the earlier tasks before → after:**
+    - sausage 0.0243 → **0.0303**, worse on 10 of 10 scenes and worse than sausage alone; gripper 5.1 → 8.1 mm;
+    - carrot 0.0275 → 0.0294, grape 0.0303 → 0.0322.
+    - Releases moved earlier (pair check not worse). Grape's carry-time openings rose (relit 0.11 → 0.44).
+  - **Reverse:** grape deferred carrot's release ("deferral worse": executed 0.47 → 0.02, never 0.32 → 0.68), like
+    e99 after sausage. In each order the task trained last has the lower error.
+  - **Next, the arm:** pot_stove's 10 held-out scenes, alone against forward against reverse. The reverse model is
+    served by hand with `--task pot_stove_trim2_ho10_336`.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
