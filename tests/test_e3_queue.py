@@ -55,7 +55,7 @@ E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_ne90_s
 
 def test_scripts_parse():
     for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_piper_push.sh",
-              "queue_piper_potstove.sh", "queue_window.sh",
+              "queue_piper_potstove.sh", "queue_piper_rev3.sh", "queue_window.sh",
               "queue_relaunch.sh", "lib_window.sh", "queue_e3_smoke.sh"):
         assert subprocess.run(["bash", "-n", str(ROOT / "scripts" / s)]).returncode == 0, s
 
@@ -569,3 +569,150 @@ def test_potstove_curricula_and_the_registry_entry():
     assert not set(src.held_out) & set(src.exclude) and task.n_episodes == 120 - len(src.exclude) == 119
     assert task.holdout == 10 and task.n_train == 109
     assert task.embodiment == "agilex_piper_table2_336" and task.trim_start_rad and task.trim_end_rad
+
+
+# ---- the three-task reverse queue (10 Dec 2026): sausage (adopted) -> carrot -> grape under GPM e999, gated, recoverable
+
+REV3_CHECKS = ["offline_rev_s1_sausage", "offline_rev_s1_carrot", "offline_rev_s2_sausage", "offline_rev_s2_carrot",
+               "offline_rev_s2_grape", "relight_rev_sausage", "relight_rev_carrot", "relight_rev_grape",
+               "start_rev_grape", "release_pair_rev"]
+REV3_ORDER = ["stats_fit", "train_rev", *REV3_CHECKS]
+REV3 = "res/piper_cl/piper_sausage_carrot_grape__gpm_projected_adam_e999__seed0"
+REV3_ALONE_CK = "res/piper_sausage/shift8/single__piper__sausage_pan_lid_trim2_ho10_336__seed0/checkpoints/final.pt"
+
+
+def rev3(tmp_path, hours, logs="logs", alone: bytes | None = b"sausage-v1", **env_extra):
+    """One dry launch of queue_piper_rev3.sh in tmp_path (a sausage final.pt placed there unless alone is None)."""
+    ck = tmp_path / REV3_ALONE_CK
+    if alone is not None and not ck.exists():
+        ck.parent.mkdir(parents=True, exist_ok=True)
+        ck.write_bytes(alone)
+    root = tmp_path / logs
+    env = {**os.environ, "QUEUE_DRY_RUN": "1", "QUEUE_NOW": str(NOW), "QUEUE_LOG_ROOT": str(root),
+           "QUEUE_RESULTS_ROOT": str(tmp_path / "res"), "GPU_LOCK_FILE": str(tmp_path / "gpu.lock"),
+           **{k: str(v) for k, v in env_extra.items()}}
+    env.pop("GPU_LOCK_HELD", None)
+    done = subprocess.run(["bash", str(ROOT / "scripts" / "queue_piper_rev3.sh"), "--deadline", iso(hours)], env=env,
+                          capture_output=True, text=True, timeout=300)
+    (qdir,) = sorted(root.glob("queue_*"))
+    steps = {p.stem: p.read_text() for p in qdir.glob("*.log") if p.name != "queue.log"}
+    return done, (qdir / "queue.log").read_text(), steps
+
+
+def partial_rev3(tmp_path, stages, init: bytes, alone: bytes = b"sausage-v1"):
+    """A three-task reverse run that died after ``stages``, stage 0 adopted from ``init``."""
+    ck = tmp_path / REV3_ALONE_CK
+    ck.parent.mkdir(parents=True, exist_ok=True)
+    ck.write_bytes(alone)
+    rev = tmp_path / REV3
+    (rev / "checkpoints").mkdir(parents=True)
+    (rev / "train").mkdir()
+    for k in stages:
+        (rev / "checkpoints" / f"stage{k}.pt").write_bytes(f"stage{k}".encode())
+    (rev / "train" / "stage0_record.json").write_text(json.dumps({"init_checkpoint": {"sha256": sha(init)}}))
+    return rev
+
+
+def test_rev3_queue_gates_trains_then_checks(tmp_path):
+    done, log, steps = rev3(tmp_path, 1000)
+    assert done.returncode == 0, log
+    assert started(log) == REV3_ORDER and log.rstrip().endswith("QUEUE DONE ok")
+    train = steps["train_rev"]
+    for arg in ("--curriculum piper_sausage_carrot_grape", "--method gpm_e999", "--embodiment agilex_piper_table2_336",
+                "--policy flowpolicy_base_t1300", "--steps-per-task 36200", "--amp", "--augment-shift-px 8",
+                f"--init-stage0-checkpoint {tmp_path / REV3_ALONE_CK}", "--no-eval", "--no-t1-check"):
+        assert arg in train, arg
+    assert "--resume-run" not in train and "13.40 h with checks" in log
+    assert "stage1.pt" in steps["offline_rev_s1_sausage"] and "stage2.pt" in steps["offline_rev_s2_grape"]
+    pair = steps["release_pair_rev"]
+    assert "--tasks carrot" in pair and "after grape" in pair and "stage1.pt" in pair and "stage2.pt" in pair
+
+
+def test_rev3_passes_registry_task_names_to_the_checks(tmp_path):
+    from flowcl.data.piper_tasks import get_task
+
+    done, log, steps = rev3(tmp_path, 1000)
+    assert done.returncode == 0, log
+    for name in ("stats_fit", "stats_verify"):
+        (tasks,) = re.findall(r"--tasks (.+?)(?: --out|$)", steps[name].splitlines()[0])
+        assert tasks.split() == ["carrot_pot_trim2_ho10_336", "new_grape_plus_trim2_ho10_336"], name
+        for task in tasks.split():
+            assert get_task(task).name == task, name
+    named = {s: re.search(r"--(?:eval-)?task (\S+)", steps[s]).group(1) for s in REV3_CHECKS if s != "release_pair_rev"}
+    for step, task in named.items():
+        assert get_task(task).name == task, step
+    assert {named[s] for s in named if s.endswith("_grape")} == {"new_grape_plus_trim2_ho10_336"}
+    with pytest.raises(ValueError):
+        get_task("carrot")                       # the short names the release check takes are not registry names
+
+
+def test_rev3_stops_at_the_deadline(tmp_path):
+    done, log, _ = rev3(tmp_path / "a", 0.4)
+    assert done.returncode == 0 and started(log) == [] and "QUEUE STOPPED (deadline)" in log
+    done, log, _ = rev3(tmp_path / "b", 5)       # the gate fits, the run does not
+    assert done.returncode == 0 and started(log) == ["stats_fit"] and "STOP before train_rev: 13.40 h" in log
+    assert "QUEUE STOPPED (deadline)" in log and "QUEUE DONE ok" not in log
+
+
+def test_rev3_is_admitted_only_with_its_checks(tmp_path):
+    # training alone (12.6 h + the 15 min margin) would fit in 13.5 h; with its checks (13.4 h) it does not
+    done, log, _ = rev3(tmp_path / "a", 13.5)
+    assert "train_rev" not in started(log) and "STOP before train_rev: 13.40 h" in log
+    done, log, _ = rev3(tmp_path / "b", 13.7)
+    assert "train_rev" in started(log)
+
+
+def test_rev3_failed_stats_report_never_admits_the_run(tmp_path):
+    done, log, _ = rev3(tmp_path, 1000, "l1", QUEUE_FAIL_STEP="stats_fit")
+    assert done.returncode == 1 and "train_rev" not in started(log) and "stats gate FAILED" in log
+    assert "QUEUE DONE FAILED: stats_gate" in log
+    assert (tmp_path / "res/piper_sausage/stats_fit_rev3.json").read_text().startswith("failed ")
+    done, log, _ = rev3(tmp_path, 1000, "l2")    # the failed report is not trusted: the check reruns
+    assert done.returncode == 0 and started(log)[:2] == ["stats_fit", "train_rev"]
+
+
+def test_rev3_without_the_sausage_checkpoint_fails(tmp_path):
+    done, log, _ = rev3(tmp_path, 1000, alone=None)
+    assert done.returncode == 1 and started(log) == [] and "no sausage-alone checkpoint" in log
+    assert "QUEUE DONE FAILED: stats_gate" in log
+
+
+def test_rev3_recovers_from_its_last_stage(tmp_path):
+    rev = partial_rev3(tmp_path, (0, 1), init=b"sausage-v1")
+    done, log, steps = rev3(tmp_path, 1000)
+    assert done.returncode == 0, log
+    assert "recovered, resuming" in log and "--start-stage 2" in steps["train_rev"]
+    assert "7.00 h with checks" in log                        # grape, its capture, the checks
+    (first,) = sorted((rev.parent / "interrupted").iterdir())
+    assert f"--resume-run {first} " in steps["train_rev"]
+    assert str(first / "checkpoints/stage1.pt") in steps["offline_rev_s1_carrot"]   # found through the resume chain
+    assert str(rev / "checkpoints/stage2.pt") in steps["offline_rev_s2_grape"]
+    assert f"--stage1 {first / 'checkpoints/stage1.pt'}" in steps["release_pair_rev"]
+
+
+def test_rev3_starts_fresh_when_stage0_is_another_model(tmp_path):
+    rev = partial_rev3(tmp_path, (0, 1), init=b"an older sausage model")
+    done, log, steps = rev3(tmp_path, 1000)
+    assert "starting fresh" in log and "--init-stage0-checkpoint" in steps["train_rev"]
+    assert "--resume-run" not in steps["train_rev"] and len(list((rev.parent / "interrupted").iterdir())) == 1
+
+
+def test_rev3_in_a_window(tmp_path):
+    ck = tmp_path / REV3_ALONE_CK
+    ck.parent.mkdir(parents=True)
+    ck.write_bytes(b"sausage-v1")
+    done, text = dry(tmp_path, "queue_window.sh", ["--deadline", iso(1000), "--no-e3", "--piper-queue", "rev3"])
+    assert done.returncode == 0, text
+    assert started(text) == REV3_ORDER and "QUEUE DONE ok" in text and "WINDOW DONE piper=0 e3=-" in text
+    assert (tmp_path / REV3 / "checkpoints" / "stage2.pt").exists()     # the placeholders stay in the scratch root
+
+
+def test_rev3_curriculum_reverses_the_forward_three():
+    from flowcl.data.curriculum import load_curriculum
+    from flowcl.data.piper_tasks import get_task
+
+    fwd, rev = load_curriculum("piper_grape_carrot_sausage"), load_curriculum("piper_sausage_carrot_grape")
+    assert [s.task_key for s in rev.stages] == [s.task_key for s in fwd.stages][::-1]
+    assert [s.steps_factor for s in rev.stages] == [1, 1, 1]
+    for stage in rev.stages:
+        assert stage.n_demos == get_task(stage.task_key.split("/", 1)[1]).n_train

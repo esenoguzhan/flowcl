@@ -1,0 +1,31 @@
+# Piper, the three tasks of piper_grape_carrot_sausage in the opposite order (10 Dec 2026): the sausage-pan-lid task,
+# then carrot, then grape.
+#
+# Stage 0 is the sausage-only model (scripts/queue_piper_sausage.sh, the shift8 recipe, 2 x 36,200 = 72,400 steps, the
+# forward order's sausage budget), adopted untrained with --init-stage0-checkpoint, as pot_stove's was for
+# piper_potstove_sausage_carrot_grape: its weights and frozen stats (sausage's, used for every later task), then the
+# method's task-0 hooks (GPM: the memory on sausage's 109 training demos). Carrot trains for 36,200 steps, as in the
+# forward order. Grape's single-task recipe (the F1 model) was 45,000 steps; rounded to a whole multiple of carrot's
+# stage, it gets 1 x 36,200 here, 20 % fewer than in the forward order, where it was adopted (as in the four-task
+# reverse). Every task keeps its 10 held-out demos, never trained on. No simulator: --no-eval, judged by the offline
+# checks and on the arm. Queue: scripts/queue_piper_rev3.sh.
+name: piper_sausage_carrot_grape
+
+description: >
+  Three tasks from the same home pose on the same table: a sausage into a small steel pan covered
+  with the pan's lid (two steps), a carrot into a steel pot, then a purple grape onto a blue plate.
+
+expectation: >
+  GPM should keep sausage and carrot while learning each next task in what is left of the free
+  subspace; set against the forward order (piper_grape_carrot_sausage, e999), it shows what each
+  task's position in the order costs it, with sausage's stats and grape's smaller budget stated.
+
+tasks:
+  - task_key: piper/sausage_pan_lid_trim2_ho10_336
+    n_demos: 109
+  - task_key: piper/carrot_pot_trim2_ho10_336
+    n_demos: 103
+    steps_factor: 1
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+    steps_factor: 1
