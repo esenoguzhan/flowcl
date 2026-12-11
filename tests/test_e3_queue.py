@@ -55,7 +55,7 @@ E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_ne90_s
 
 def test_scripts_parse():
     for s in ("queue_e3.sh", "queue_piper_sausage.sh", "queue_piper_variants.sh", "queue_piper_push.sh",
-              "queue_piper_potstove.sh", "queue_piper_rev3.sh", "queue_window.sh",
+              "queue_piper_potstove.sh", "queue_piper_rev3.sh", "queue_piper_baselines.sh", "queue_window.sh",
               "queue_relaunch.sh", "lib_window.sh", "queue_e3_smoke.sh"):
         assert subprocess.run(["bash", "-n", str(ROOT / "scripts" / s)]).returncode == 0, s
 
@@ -716,3 +716,253 @@ def test_rev3_curriculum_reverses_the_forward_three():
     assert [s.steps_factor for s in rev.stages] == [1, 1, 1]
     for stage in rev.stages:
         assert stage.n_demos == get_task(stage.task_key.split("/", 1)[1]).n_train
+
+
+# ---- the forward three-task design's baselines (11 Dec 2026): seq_ft on e999's path, per-task LoRA; validated outputs
+
+BASE_CL = "res/piper_cl"
+BASE_SEQ_A = f"{BASE_CL}/piper_grape_carrot__seq_ft__seed0"
+BASE_SEQ_B = f"{BASE_CL}/piper_grape_carrot_sausage__seq_ft__seed0"
+BASE_LORA_C = f"{BASE_CL}/piper_grape_carrot__lora__seed0"
+BASE_LORA_S = f"{BASE_CL}/piper_grape_sausage__lora__seed0"
+BASE_GRAPE_CK = "res/piper_weekend/plus45_shift8/single__piper__new_grape_plus_trim2_ho10_336__seed0/checkpoints/final.pt"
+BASE_SEQ_A_CHECKS = ["offline_seqft_s1_grape", "offline_seqft_s1_carrot", "relight_seqft_s1_grape",
+                     "relight_seqft_s1_carrot", "start_seqft_s1_grape"]
+BASE_SEQ_B_CHECKS = ["offline_seqft_s2_grape", "offline_seqft_s2_carrot", "offline_seqft_s2_sausage",
+                     "relight_seqft_s2_grape", "relight_seqft_s2_carrot", "relight_seqft_s2_sausage",
+                     "start_seqft_s2_grape", "start_seqft_s2_sausage", "release_pair_seqft"]
+BASE_LORA_C_CHECKS = ["offline_lora_carrot", "relight_lora_carrot", "start_lora_carrot"]
+BASE_LORA_S_CHECKS = ["offline_lora_sausage", "relight_lora_sausage", "start_lora_sausage"]
+BASE_ORDER = ["stats_fit", "seqft_a", *BASE_SEQ_A_CHECKS, "seqft_b", *BASE_SEQ_B_CHECKS,
+              "lora_carrot", *BASE_LORA_C_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS]
+
+
+def baselines(tmp_path, hours, logs="logs", grape: bytes | None = b"grape-v1", **env_extra):
+    """One dry launch of queue_piper_baselines.sh in tmp_path (the grape final.pt placed there unless grape is None)."""
+    ck = tmp_path / BASE_GRAPE_CK
+    if grape is not None and not ck.exists():
+        ck.parent.mkdir(parents=True, exist_ok=True)
+        ck.write_bytes(grape)
+    root = tmp_path / logs
+    env = {**os.environ, "QUEUE_DRY_RUN": "1", "QUEUE_NOW": str(NOW), "QUEUE_LOG_ROOT": str(root),
+           "QUEUE_RESULTS_ROOT": str(tmp_path / "res"), "GPU_LOCK_FILE": str(tmp_path / "gpu.lock"),
+           **{k: str(v) for k, v in env_extra.items()}}
+    env.pop("GPU_LOCK_HELD", None)
+    done = subprocess.run(["bash", str(ROOT / "scripts" / "queue_piper_baselines.sh"), "--deadline", iso(hours)],
+                          env=env, capture_output=True, text=True, timeout=300)
+    (qdir,) = sorted(root.glob("queue_*"))
+    steps = {p.stem: p.read_text() for p in qdir.glob("*.log") if p.name != "queue.log"}
+    return done, (qdir / "queue.log").read_text(), steps
+
+
+def test_baselines_queue_trains_on_the_forward_path_then_checks(tmp_path):
+    done, log, steps = baselines(tmp_path, 1000)
+    assert done.returncode == 0, log
+    assert started(log) == BASE_ORDER and log.rstrip().endswith("QUEUE DONE ok")
+    grape = tmp_path / BASE_GRAPE_CK
+    recipe = ("--embodiment agilex_piper_table2_336", "--policy flowpolicy_base_t1300", "--seed 0", "--amp",
+              "--steps-per-task 36200", "--no-eval", "--no-t1-check", "--augment-shift-px 8", "--augment-daylight 0.3")
+    for step, curriculum, method in (("seqft_a", "piper_grape_carrot", "seq_ft"),
+                                     ("seqft_b", "piper_grape_carrot_sausage", "seq_ft"),
+                                     ("lora_carrot", "piper_grape_carrot", "lora"),
+                                     ("lora_sausage", "piper_grape_sausage", "lora")):
+        for arg in (*recipe, f"--curriculum {curriculum} ", f"--method {method} ", f"--results-root {tmp_path / BASE_CL}"):
+            assert arg in steps[step], (step, arg)
+    for step in ("seqft_a", "lora_carrot", "lora_sausage"):
+        assert f"--init-stage0-checkpoint {grape}" in steps[step] and "--resume-run" not in steps[step]
+    b = steps["seqft_b"]
+    assert f"--resume-run {tmp_path / BASE_SEQ_A} --start-stage 2 --resume-sha256 {sha(b'dry-ckpt')}" in b
+    assert "--init-stage0-checkpoint" not in b
+    pair = steps["release_pair_seqft"]
+    assert f"--stage1 {tmp_path / BASE_SEQ_A}/checkpoints/stage1.pt" in pair
+    assert f"--stage2 {tmp_path / BASE_SEQ_B}/checkpoints/stage2.pt" in pair and "after sausage" in pair
+    assert "--tasks" not in pair                                   # e999's pair check: grape and carrot (the default)
+    for step in BASE_SEQ_A_CHECKS:
+        assert f"{BASE_SEQ_A}/checkpoints/stage1.pt" in steps[step], step
+    for step in BASE_SEQ_B_CHECKS[:-1]:
+        assert f"{BASE_SEQ_B}/checkpoints/stage2.pt" in steps[step], step
+    for step in BASE_LORA_C_CHECKS + BASE_LORA_S_CHECKS:
+        assert "/checkpoints/stage1.pt" in steps[step], step
+    for name in ("seqft_a", "seqft_b", "lora_carrot"):
+        assert f"pairing {name}: seed namespace piper_grape_carrot__seq_ft__seed0" in log
+    assert "pairing lora_sausage: seed namespace piper_grape_sausage__seq_ft__seed0" in log
+
+
+def test_baselines_reports_are_the_ones_the_ready_check_reads(tmp_path):
+    spec = importlib.util.spec_from_file_location("outputs", ROOT / "scripts/hw/piper_queue_outputs.py")
+    out = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(out)
+    done, log, _ = baselines(tmp_path, 1000)
+    assert done.returncode == 0, log
+    cl = tmp_path / BASE_CL
+    assert sorted(p.name for p in cl.iterdir()) == sorted(out.BASELINE_RUNS)
+    for name, reports in out.BASELINE_REPORTS.items():
+        written = sorted(str(p.relative_to(cl / name)) for p in (cl / name).rglob("*.json")
+                         if "check" in str(p.relative_to(cl / name)))
+        assert written == sorted(reports), name
+        stage, task, steps, namespace = out.BASELINE_RUNS[name]
+        assert out.check_run(cl / name, stage, task, steps, dry=True)[0] == out.VALID
+        assert out.check_namespace(cl / name, namespace)[0] == out.VALID
+
+
+def test_baselines_relaunch_skips_every_valid_output(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    done, log, _ = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0 and started(log) == [] and "QUEUE DONE ok" in log
+    assert "stats gate: a valid pass" in log and log.count("SKIP ") == 4 + len(BASE_ORDER) - 5
+    assert "MOVED" not in log
+
+
+def test_baselines_stop_at_the_deadline(tmp_path):
+    done, log, _ = baselines(tmp_path / "a", 0.4)
+    assert done.returncode == 0 and started(log) == [] and "QUEUE STOPPED (deadline)" in log
+    done, log, _ = baselines(tmp_path / "b", 5)                  # the gate fits, seq_ft's two halves do not
+    assert started(log) == ["stats_fit"] and "STOP before seqft_a: 20.81 h" in log
+    assert "QUEUE STOPPED (deadline)" in log and "QUEUE DONE ok" not in log
+
+
+def test_baselines_seqft_is_admitted_only_with_both_halves_and_their_checks(tmp_path):
+    done, log, _ = baselines(tmp_path / "a", 21.0)               # 20.81 h + the 15 min margin does not fit
+    assert "seqft_a" not in started(log) and "STOP before seqft_a: 20.81 h" in log
+    done, log, _ = baselines(tmp_path / "b", 21.1)
+    assert "seqft_a" in started(log)
+
+
+def test_baselines_failed_stats_gate_trains_nothing(tmp_path):
+    done, log, _ = baselines(tmp_path, 1000, "l1", QUEUE_FAIL_STEP="stats_fit")
+    assert done.returncode == 1 and set(started(log)) == {"stats_fit"} and "stats gate FAILED" in log
+    assert "QUEUE DONE FAILED: stats_gate" in log
+    done, log, _ = baselines(tmp_path, 1000, "l2")               # the failed report is not trusted: the check reruns
+    assert done.returncode == 0 and started(log)[:2] == ["stats_fit", "seqft_a"]
+
+
+def test_baselines_preflight_needs_the_pinned_grape_model(tmp_path):
+    done, log, _ = baselines(tmp_path / "a", 1000, grape=None)
+    assert done.returncode == 1 and started(log) == [] and "QUEUE DONE FAILED: preflight" in log
+    done, log, _ = baselines(tmp_path / "b", 1000, grape=b"another grape", QUEUE_GRAPE_SHA=sha(b"grape-v1"))
+    assert done.returncode == 1 and started(log) == [] and "QUEUE DONE FAILED: preflight" in log
+
+
+def test_baselines_partial_runs_are_moved_aside_and_redone(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    seq_b, lora_s = tmp_path / BASE_SEQ_B, tmp_path / BASE_LORA_S
+    (seq_b / "checkpoints" / "stage2.pt").unlink()               # died during sausage's stage
+    (seq_b / "train" / "stage2_record.json").unlink()
+    (lora_s / "checkpoints" / "stage1.pt").unlink()
+    (lora_s / "train" / "stage1_record.json").unlink()
+    done, log, steps = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["seqft_b", *BASE_SEQ_B_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS]
+    assert f"MOVED partial {seq_b}" in log and f"MOVED partial {lora_s}" in log
+    assert f"--resume-run {tmp_path / BASE_SEQ_A} --start-stage 2" in steps["seqft_b"]
+    assert "--init-stage0-checkpoint" in steps["lora_sausage"]
+    assert len(list((tmp_path / BASE_CL / "interrupted").iterdir())) == 2
+
+
+def test_baselines_truncated_checkpoint_and_report_are_redone(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    lora_c, seq_b = tmp_path / BASE_LORA_C, tmp_path / BASE_SEQ_B
+    (lora_c / "checkpoints" / "stage1.pt").write_bytes(b"dry-")  # a write cut short
+    (seq_b / "offline_check_sausage.json").write_text("{\"held_out\": ")
+    done, log, _ = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["offline_seqft_s2_sausage", "lora_carrot", *BASE_LORA_C_CHECKS]
+    assert f"MOVED invalid (see validate.log) {lora_c}" in log
+    assert f"MOVED invalid {seq_b / 'offline_check_sausage.json'}" in log
+    assert list(seq_b.glob("offline_check_sausage.json.invalid.*"))
+
+
+def test_baselines_stale_seqft_b_goes_with_a_redone_seqft_a(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    (tmp_path / BASE_SEQ_A / "train" / "stage1_record.json").unlink()   # seqft_a no longer validates
+    done, log, _ = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["seqft_a", *BASE_SEQ_A_CHECKS, "seqft_b", *BASE_SEQ_B_CHECKS]
+    assert "stale (seqft_a is trained again)" in log
+
+
+def test_baselines_output_that_does_not_validate_fails_its_step(tmp_path):
+    done, log, _ = baselines(tmp_path, 1000, QUEUE_DRY_TRUNCATE="lora_carrot")
+    assert done.returncode == 1 and "lora_carrot exited 0 but its output does not validate" in log
+    assert "QUEUE DONE FAILED: lora_carrot" in log
+    assert not set(BASE_LORA_C_CHECKS) & set(started(log))          # no checks on a broken checkpoint
+    assert "start_lora_sausage" in started(log) and "release_pair_seqft" in started(log)
+
+
+def test_baselines_retry_recovers_a_failed_run(tmp_path):
+    done, log, steps = baselines(tmp_path, 1000, QUEUE_FAIL_ONCE="seqft_b")
+    assert done.returncode == 0 and log.rstrip().endswith("QUEUE DONE ok"), log
+    assert started(log).count("seqft_b") == 2 and "retry after: seqft_b" in log
+    assert started(log).index("lora_sausage") < len(started(log)) - started(log)[::-1].index("seqft_b") - 1
+
+
+def test_baselines_wrong_seed_namespace_fails_the_queue(tmp_path):
+    done, log, _ = baselines(tmp_path, 1000, QUEUE_DRY_BAD_NAMESPACE="seqft_b")
+    assert done.returncode == 1 and "pairing seqft_b FAILED" in log and "QUEUE DONE FAILED: pairing_seqft_b" in log
+    assert "release_pair_seqft" in started(log)
+
+
+def test_baselines_pass_registry_task_names(tmp_path):
+    from flowcl.data.piper_tasks import get_task
+
+    done, log, steps = baselines(tmp_path, 1000)
+    assert done.returncode == 0, log
+    for name in ("stats_fit", "stats_verify"):
+        (tasks,) = re.findall(r"--tasks (.+?)(?: --out|$)", steps[name].splitlines()[0])
+        assert tasks.split() == ["carrot_pot_trim2_ho10_336", "sausage_pan_lid_trim2_ho10_336"], name
+    checks = BASE_SEQ_A_CHECKS + BASE_SEQ_B_CHECKS[:-1] + BASE_LORA_C_CHECKS + BASE_LORA_S_CHECKS
+    named = {s: re.search(r"--(?:eval-)?task (\S+)", steps[s]).group(1) for s in checks}
+    for step, task in named.items():
+        assert get_task(task).name == task, step
+        assert task.startswith({"grape": "new_grape", "carrot": "carrot", "sausage": "sausage"}[step.rsplit("_", 1)[1]])
+
+
+def test_baselines_in_a_window(tmp_path):
+    ck = tmp_path / BASE_GRAPE_CK
+    ck.parent.mkdir(parents=True)
+    ck.write_bytes(b"grape-v1")
+    done, text = dry(tmp_path, "queue_window.sh", ["--deadline", iso(1000), "--no-e3", "--piper-queue", "baselines"])
+    assert done.returncode == 0, text
+    assert started(text) == BASE_ORDER and "QUEUE DONE ok" in text and "WINDOW DONE piper=0 e3=-" in text
+
+
+def test_grape_sausage_curriculum_is_the_forward_runs_grape_then_sausage():
+    from flowcl.data.curriculum import load_curriculum
+
+    fwd, gs = load_curriculum("piper_grape_carrot_sausage"), load_curriculum("piper_grape_sausage")
+    assert [(s.task_key, s.n_demos, s.steps_factor) for s in gs.stages] == \
+        [(s.task_key, s.n_demos, s.steps_factor) for s in (fwd.stages[0], fwd.stages[2])]
+
+
+def test_queue_outputs_exit_codes(tmp_path):
+    script = ROOT / "scripts/hw/piper_queue_outputs.py"
+    run = tmp_path / "run"
+
+    def status(*args):
+        return subprocess.run([str(ROOT / ".venv/bin/python"), str(script), *args], capture_output=True).returncode
+
+    args = ["run", "--dir", str(run), "--stage", "1", "--task", "piper/carrot_pot_trim2_ho10_336", "--steps", "36200"]
+    assert status(*args, "--dry") == 11                                         # nothing there
+    (run / "checkpoints").mkdir(parents=True)
+    (run / "train").mkdir()
+    (run / "checkpoints" / "stage1.pt").write_bytes(b"dry-ckpt")
+    assert status(*args, "--dry") == 10                                         # no record
+    record = run / "train" / "stage1_record.json"
+    record.write_text(json.dumps({"stage": 1, "task_key": "piper/carrot_pot_trim2_ho10_336", "steps": 36200}))
+    assert status(*args, "--dry") == 0
+    record.write_text(json.dumps({"stage": 1, "task_key": "piper/carrot_pot_trim2_ho10_336", "steps": 300}))
+    assert status(*args, "--dry") == 10                                         # another run's record
+    record.write_text(json.dumps({"stage": 1, "task_key": "piper/carrot_pot_trim2_ho10_336", "steps": 36200}))
+    (run / "checkpoints" / "stage1.pt").write_bytes(b"not a torch file")
+    assert status(*args) == 10                                                  # real mode: does not load
+    report = tmp_path / "r.json"
+    assert status("report", str(report)) == 11
+    report.write_text("{\"a\": ")
+    assert status("report", str(report)) == 10
+    report.write_text("{}")
+    assert status("report", str(report)) == 10                                  # empty
+    report.write_text("{\"a\": 1}")
+    assert status("report", str(report)) == 0
+    (run / "config.yaml").write_text("seed_namespace_run_id: piper_grape_carrot__seq_ft__seed0\n")
+    assert status("namespace", "--dir", str(run), "--expect", "piper_grape_carrot__seq_ft__seed0") == 0
+    assert status("namespace", "--dir", str(run), "--expect", "piper_grape_sausage__seq_ft__seed0") == 10

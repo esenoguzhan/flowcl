@@ -1,0 +1,29 @@
+# Piper, two tasks on the second table (11 Dec 2026): the grape task, then the sausage-pan-lid task. Made for the
+# per-task LoRA baseline (scripts/queue_piper_baselines.sh): run with --method lora from the grape model, its stage 1
+# is that model with sausage's rank-16 adapters trained on its frozen weights and merged, i.e. the sausage adapter
+# of a per-task deployment (carrot's is piper_grape_carrot's stage 1 under the same method).
+#
+# Stage 0 is the grape model that passed the F1 proof gate (plus45_shift8, held-out variant), adopted untrained with
+# --init-stage0-checkpoint: its weights and frozen stats. Stage 1 trains the sausage task on its 109 clean demos for
+# 2 x the recipe's steps (2 x 36,200 = 72,400), as sausage's stage in piper_grape_carrot_sausage. Its 10 held-out
+# demos (registry sausage_pan_lid_trim2_ho10_336) are never trained on. No simulator: --no-eval, judged by the
+# offline checks and on the arm.
+#
+# The seed namespace is this curriculum's own (piper_grape_sausage__seq_ft__seed0), so its batches are not those of
+# sausage's stage in the forward three-task runs (piper_grape_carrot__seq_ft__seed0, inherited on resume).
+name: piper_grape_sausage
+
+description: >
+  Two tasks from the same home pose on the same table: a purple grape onto a blue plate, then a
+  sausage into a small steel pan, covered with the pan's lid (two steps).
+
+expectation: >
+  Used for per-task adapters on a frozen grape model: grape is the base model itself, and stage 1
+  shows how well rank-16 adapters learn the sausage task against a sausage-only policy.
+
+tasks:
+  - task_key: piper/new_grape_plus_trim2_ho10_336
+    n_demos: 114
+  - task_key: piper/sausage_pan_lid_trim2_ho10_336
+    n_demos: 109
+    steps_factor: 2
