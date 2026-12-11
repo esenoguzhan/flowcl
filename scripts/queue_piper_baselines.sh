@@ -75,8 +75,9 @@ LORA_S=$CL/piper_grape_sausage__lora__seed0
 FWD_NS=piper_grape_carrot__seq_ft__seed0
 SAUS_NS=piper_grape_sausage__seq_ft__seed0
 # Seconds per training step (the smoke's measured times x 1.2) and the checks' hours.
+# Smoke 11 Dec, 300-step stages on ThinkStation-2: seq_ft 0.55 s/step, LoRA 0.68 (its adapters add work).
 SEQFT_S_PER_STEP=0.66
-LORA_S_PER_STEP=0.66
+LORA_S_PER_STEP=0.81
 SEQFT_A_CHECKS=0.3
 SEQFT_B_CHECKS=0.6
 LORA_CHECKS=0.3
