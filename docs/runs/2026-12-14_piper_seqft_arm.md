@@ -1,19 +1,21 @@
-# Piper on the arm (Mon 14 Dec): seq_ft after grape → carrot → sausage placed 13 of 30 on the three tasks' held-out scenes (sausage 8, carrot 5, grape 0) against GPM e999's 25 (8, 9, 8) on 7 Dec; it lost the grasp on the two earlier tasks, not the release
+# Piper on the arm (Mon 14 Dec): seq_ft after grape → carrot → sausage placed 13 of 30 on the three tasks' held-out scenes (sausage 8, carrot 5, grape 0) against GPM e999's 25 (8, 9, 8) on 7 Dec; it lost the grasp on the two earlier tasks, not the release. Its model after carrot placed 1 of 10 grapes (it held them over the plate) and 10 of 10 carrots
 
 **Status: exploratory, ahead of F2–F4** (`thesis_plan.md`, Workstream F). The arm session of the unprotected control
-for the forward three-task design. The user ran the arm. Claude checked every run afterwards from its logs and frames,
+for the forward three-task design: its final model on all three tasks, then its model after carrot (`stage1.pt`) on
+grape and carrot (§7). The user ran the arm. Claude checked every run afterwards from its logs and frames,
 not only from the forms, at the user's request.
 - **Zero-shot:** replan 8 and blending off in every run (`execute_k` 8, `blend_s` 0). No robot-side action changes.
   PiperStudio's limits are as in its config; 60 s per run.
 - **Code:** flowcl `52b5c8d` on `piper-table2` when the servers started (serving code last changed in `d674a7c`).
-  PiperStudio `0fbe50b`, clean (`dirty: false` in all 31 runs).
+  PiperStudio `0fbe50b`, clean (`dirty: false` in all 52 runs).
 - **Serving:** by hand with `scripts/hw/serve_piper.py`, one server at a time in tmux (`seqft_sausage`,
-  `seqft_carrot`, `seqft_grape`). Sausage, the checkpoint's own last task, was served with the defaults; carrot and
-  grape with `--task`. PiperStudio was reconnected through `POST /api/policy/connect` after each switch and showed the
+  `seqft_carrot`, `seqft_grape`, then `seqft_s1_grape`, `seqft_s1_carrot`). Each checkpoint's own last task was served
+  with the defaults (sausage on `stage2.pt`, carrot on `stage1.pt`), the earlier tasks with `--task`. PiperStudio was reconnected through `POST /api/policy/connect` after each switch and showed the
   new task each time.
-- **Logs:** `results/piper_rollouts/2026-12-14/` (31 runs, copied from `~/piper_rollouts/2026-12-14`). Checks are in
-  `diag/` (§7, §10). Request logs:
-  `results/piper_serve/piper_grape_carrot_sausage__seq_ft__seed0__stage2{,__task_carrot_pot_trim2_ho10_336,__task_new_grape_plus_trim2_ho10_336}/`.
+- **Logs:** `results/piper_rollouts/2026-12-14/` (52 runs, copied from `~/piper_rollouts/2026-12-14`). Checks are in
+  `diag/` (§8, §11). Request logs:
+  `results/piper_serve/piper_grape_carrot_sausage__seq_ft__seed0__stage2{,__task_carrot_pot_trim2_ho10_336,__task_new_grape_plus_trim2_ho10_336}/`
+  and `results/piper_serve/piper_grape_carrot__seq_ft__seed0__stage1{,__task_new_grape_plus_trim2_ho10_336}/`.
 
 ## 1. The model (offline, 11–13 Dec)
 
@@ -55,16 +57,20 @@ not only from the forms, at the user's request.
   - sausage 20, 21, 40, 65, 76, 78, 93, 102, 107, 115;
   - carrot 5, 16, 27, 38, 49, 60, 71, 82, 93, 104;
   - grape 3, 7, 16, 23, 28, 34, 64, 69, 70, 73.
-- **Order (blocked):** sausage 13:56–14:10, carrot 14:16–14:34, grape 14:38–14:56.
+- **Order (blocked):** `stage2.pt`: sausage 13:56–14:10, carrot 14:16–14:34, grape 14:38–14:56. Then `stage1.pt`:
+  grape 15:20–15:36, carrot 15:39–15:55. The `stage1.pt` blocks were added after the first three: grape to find where
+  grape was lost, carrot "to keep consistent" (the user).
 - **Counting:** as on 7 and 11 Dec. One run per scene, and the first run on each scene counts.
   - **Sausage:** both steps, the sausage in the pan and the lid on the pan. **Carrot:** the carrot is in the pot.
     **Grape:** the grape is on the plate. An object still held when the run ends does not count (7 Dec's grape 70,
     11 Dec's sausage 21).
   - The forms carry sausage's fields for every task ("in pot", "lid on pot"); "success" is the second tick.
-  - Where the frames and a form disagree, the frames decide (§7), with one exception.
-  - **The exception, the user's decision:** carrot 104 is counted as a failure ("Count 104 as failed", after the
-    check). By the frames the carrot is in the pot at the end; the form ticks "in pot" but not success.
-- **Light:** "no sun" on every form, and the frames agree (§7).
+  - Where the frames and a form disagree, the frames decide (§8), with two exceptions, both the user's decisions:
+    - **`stage2.pt` carrot 104 is counted as a failure** ("Count 104 as failed", after the check). By the frames the
+      carrot is in the pot at the end; the form ticks "in pot" but not success.
+    - **`stage1.pt` carrot 27 is counted by its second run** ("use the second run for 27"), which placed. The first
+      run held the carrot over the pot to the limit.
+- **Light:** "no sun" on every form, and the frames agree (§8).
 
 ## 3. Sausage (the checkpoint's own task, served with the defaults), 13:56–14:10
 
@@ -162,20 +168,87 @@ by the user's decision (§2). The forms give 4 (93 not annotated).
 
 With carrot 104 counted by its end state (the carrot in the pot), the total would be 14 / 30 (p = 0.006).
 
-## 7. Checks
+## 7. The model after carrot (`stage1.pt`), 15:20–15:55
 
-- **Model and task, every run:** each run's meta holds the served checkpoint's sha256 (`29c598fd1c61…` in all 31),
-  the `task_override` (none for sausage; carrot's and grape's for the others) and the held-out list. All 31 runs were
-  held-out scenes.
+`results/piper_cl/piper_grape_carrot__seq_ft__seed0/checkpoints/stage1.pt` (`48f62b704ebd089f…`): grape adopted, then
+carrot for 36,200 steps; sausage not yet learned. Its pair is GPM e99's `stage1.pt`, which is also e999's stage 1, on
+the arm on 2 Dec (`runs/2026-12-02_piper_grape_retention.md`, `runs/2026-12-02_piper_carrot_rollouts.md`).
+
+- **Offline** (held-out joint error, rad / gripper mm; seq_ft against e99, each after carrot): grape 0.0381 / 10.0
+  against 0.0296 / 7.1; carrot 0.0272 / 5.7 against 0.0271 / 6.0. Relight, clean frames: grape releases on time 1.0
+  for both, early 0.3 against 0.0, plausible reach 0.2 against 0.8; carrot level.
+- **Expected before the block** (Claude, in the chat, from the offline errors): most of grape's loss at carrot's
+  stage. No count was predicted.
+
+**Grape (served with `--task new_grape_plus_trim2_ho10_336`), 15:20–15:36 ("no sun")**
+
+| Run | Scene | Run time | Grasp (held) | Release | Placed | What happened |
+|---|---|---|---|---|---|---|
+| 152019 | 3 | 60.0 s (limit) | never: closes at 4.0 and 6.1 s held 10–12 mm, 25 mm from the demo's grasp point | — | ✗ | then empty closes by the plate to the limit; the grape left on the table |
+| 152155 | 7 | 60.0 s (limit) | 4.7 s (51 mm) | **never** | ✗ | carried it to the plate and held it there, z 165, to the limit |
+| 152331 | 16 | 60.0 s (limit) | — | — | ✗ | **the gripper never opened** (command ≤ 0.5 mm); moved about shut for 60 s |
+| 152539 | 23 | 60.0 s (limit) | 5.4 s (48) | **never** | ✗ | held over the plate, 20 mm from the demo's release point, z 176, to the limit |
+| 152720 | 28 | 60.0 s (limit) | — | — | ✗ | the command opened 37 mm at most; hovered shut by the grape and the plate |
+| 152855 | 34 | 60.0 s (limit) | 8.1 s (49) | **never** | ✗ | held over the plate, 19 mm from the demo's release point, z 164, to the limit |
+| 153039 | 64 | 39.7 s | 5.4 s (50) | 13.4 s, z 158 (demo 112), widest 99 | **✓** | |
+| 153150 | 69 | 60.0 s (limit) | never: 6.5 s on nothing, 5 mm from the demo's grasp point | — | ✗ | shut to the limit |
+| 153329 | 70 | 60.0 s (limit) | 5.3 s (50) | **never** | ✗ | held over the plate's edge, 54 mm from the demo's release point, z 166, to the limit |
+| 153503 | 73 | 60.0 s (limit) | 6.5 s (51) | **never** | ✗ | at the plate (11 mm) from 32 s; the command opened to 35 mm at most, narrower than the grape (51 mm), and closed again three times |
+
+**Placed 1 of 10** (forms and frames agree; the forms tick "in pot" on the five held runs).
+- **It picked the grape up in 6 of 10 runs and let go once.** The other five carried it to the plate and held it there
+  to the limit, at z 159–176 mm. The grape demos let go at 109–126 mm; the carrot demos at 168–179.
+- **GPM after carrot showed the same failure, much weaker, on 2 Dec:** it grasped all 10, held over the plate on 2
+  (23, 70), and waited up to 38 s before releasing on the others.
+
+**Carrot (its own task, served with the defaults), 15:39–15:55 ("no sun")**
+
+| Run | Scene | Run time | Grasp (held) | Release: time, z, widest | Placed | What happened |
+|---|---|---|---|---|---|---|
+| 153944 | 5 | 15.7 s | 6.3 s (40 mm) | 12.8 s, 181 mm, 99 | ✓ | |
+| 154101 | 16 | 14.5 s | 5.6 s (40) | 9.9 s, 175, 99 | ✓ | |
+| 154515 | 27 | 60.0 s (limit) | 6.1 s (40) | **never** | ✗ | held over the pot, z 173, to the limit; **not counted** (the user's decision) |
+| 154652 | 27, rerun | 15.4 s | 6.1 s (40) | partial at 11.2 s: the command opened to 32 mm, the carrot slid out, the jaws shut on nothing | ✓ | **counted** |
+| 154750 | 38 | 24.2 s | 4.8 s (40) | 20.9 s, 179, **57** | ✓ | 12.7 s at the pot with three short re-closes on the carrot before it let go |
+| 154903 | 49 | 15.6 s | 5.4 s (40) | 10.6 s, 184, 99 | ✓ | |
+| 155005 | 60 | 16.4 s | 6.9 s (40) | 12.9 s, 183, 99 | ✓ | |
+| 155106 | 71 | 18.2 s | 7.0 s (40) | 15.1 s, 183, **53** | ✓ | short re-closes on the carrot at the pot before it let go |
+| 155221 | 82 | 28.1 s | **15.2 s** (41; demo 8.9) | 21.5 s, 170, 99 | ✓ | |
+| 155321 | 93 | 20.3 s | 8.2 s (40) | 14.5 s, 177, 100 | ✓ | |
+| 155420 | 104 | 14.9 s | 5.0 s (40) | 9.7 s, 183, 99 | ✓ | |
+
+**Placed 10 of 10 as counted; 9 of 10 by first runs** (27 held over the pot), as GPM after carrot on 2 Dec, which also
+held on 27. The frames show every counted carrot in the pot. Releases came at z 170–184 mm (demos 168–179), against
+141–155 mm for `stage2.pt` this afternoon.
+
+**After carrot and after sausage, on the same scenes**
+
+| Task | GPM e99 after carrot, 2 Dec | **seq_ft after carrot** | seq_ft after sausage | GPM e999 after sausage, 7 Dec |
+|---|---|---|---|---|
+| grape | 8 / 10 (23, 70 held) | **1 / 10** (5 held over the plate) | 0 / 10 (8 never grasped) | 8 / 10 |
+| carrot | 9 / 10 (27 held) | **10 / 10** (9 by first runs; 27 held) | 5 / 10 | 9 / 10 |
+
+- **Grape, after carrot:** seq_ft 1 against GPM 8, Fisher p = 0.006; 7 discordant scenes, all GPM's, McNemar p = 0.016.
+- **Carrot, across sausage's stage:** seq_ft 10 → 5 (Fisher p = 0.03; 5 discordant scenes, all lost, McNemar
+  p = 0.06). By first runs, 9 → 5 (p = 0.14).
+- **The failure moved between the stages.** After carrot, grape failed in the release: 6 grasps, 1 release. After
+  sausage, it failed in the grasp: 2 grasps, both released on the plate.
+
+## 8. Checks
+
+- **Model and task, every run:** each run's meta holds the served checkpoint's sha256 (`29c598fd1c61…` in the 31
+  `stage2.pt` runs, `48f62b704ebd…` in the 21 `stage1.pt` runs), the `task_override` (none on each checkpoint's own
+  last task) and the held-out list. All 52 runs were held-out scenes.
 - **Scenes** (`diag/scene_diff.py`, `scene_diff.txt`; sheets `*scenes_*.jpg`): each run's first front frame against
-  its demo's frame 0. Mean grey difference 3.4–8.6; the objects are in place in all 31 (by eye on the sheets).
+  its demo's frame 0. Mean grey difference 2.8–8.6; the objects are in place in all 52 (by eye on the sheets).
 - **Light:**
-  - No sun: 11 Dec's sun runs differed from their demos by 15.6–19.1 grey levels; today's by 3.4–8.6.
+  - No sun: 11 Dec's sun runs differed from their demos by 15.6–19.1 grey levels; today's by 2.8–8.6.
   - **`light_check.py`:** grape's runs were brighter than the brightest grape demo in 6 of 10 (by 0.2–2.4 grey
     levels; 143842 and 145526 by 2.3–2.4). Carrot 142859 and 143005 were brighter by 0.5 and 0.1, and 142504's ramp
-    residual fell 0.001 below the demos' range. Everything else stays inside the demos' ranges. On 11 Dec a grape run
-    0.7 brighter than the demos placed.
-- **Outcomes against the forms:** all 31 checked against the event logs and the frames.
+    residual fell 0.001 below the demos' range. On `stage1.pt`: grape brighter in 5 of 10 (by 0.1–1.7; 153039, the
+    one that placed, by 0.6), carrot 154652 and 155221 by 1.1, and small edge and ramp excursions (≤ 0.0025) on 7
+    runs. Everything else stays inside the demos' ranges. On 11 Dec a grape run 0.7 brighter than the demos placed.
+- **Outcomes against the forms:** all 52 checked against the event logs and the frames.
   - **Sausage:** all 10 agree.
   - **Carrot:**
     - 27's first run is not annotated (stopped from the tab, no grasp): a failure.
@@ -185,14 +258,16 @@ With carrot 104 counted by its end state (the carrot in the pot), the total woul
     - 49 ticks success with "didn't return home": the carrot is in the pot.
   - **Grape:** 7 and 34 tick "in pot" but not success. The frames agree that neither ended with the grape free on
     the plate (§5).
+  - **`stage1.pt`:** all 21 agree with the frames. The forms tick "in pot" on the five grape runs that held the grape
+    over the plate; none is ticked as success.
 - **Execution:**
-  - No inference failed. Ten requests still in flight when a run ended were discarded.
-  - Latency p50 was 59.4–61.4 ms. The max was 109.5–115.2 ms in the first run after each server start (135620,
-    141620, 143842), and ≤ 84.6 ms in the other 28.
-  - The limiter acted on 3.3–12.0 % of ticks.
-  - Ends: the 60 s limit 17, back at the start pose 13, stopped from the Policy tab 1 (141948).
+  - No inference failed. Twelve requests still in flight when a run ended were discarded.
+  - Latency p50 was 59.0–61.9 ms. The max was 109.5–121.2 ms in the first run after each server start (135620,
+    141620, 143842, 152019, 153944), and ≤ 84.6 ms in the other 47.
+  - The limiter acted on 2.7–15.7 % of ticks.
+  - Ends: the 60 s limit 27, back at the start pose 24, stopped from the Policy tab 1 (141948).
 
-## 8. What it shows, and what not
+## 9. What it shows, and what not
 
 - **Shown:**
   - **On the same 30 scenes, seq_ft placed 13 and e999 25** (Fisher p = 0.003). The difference is on the two earlier
@@ -203,9 +278,13 @@ With carrot 104 counted by its end state (the carrot in the pot), the total woul
     grasped the object. Of the other three, grape 7 and 34 set the grape on the plate and then gripped it again, and
     carrot 104 put the carrot in the pot and hovered over it to the limit. Every carried carrot was released into the
     pot, and both carried grapes were set on the plate.
-  - **The offline release checks pointed at the wrong step.** They flagged carrot's release (on time 0.1) and grape's
-    (early 0.8). On the arm, releases worked when there was something to release. The reach measure did point the
-    right way on grape: plausible reach 0.3 against e999's 0.6.
+  - **Most of grape's loss came during carrot's stage.** After carrot seq_ft placed 1 grape of 10, against GPM's 8 at
+    the same point. Its failure then was the release: it carried the grape to the plate and held it there, as GPM did
+    on 2 of 10 on 2 Dec. After sausage the failure was the grasp.
+  - **Carrot was learned fully before sausage, then halved:** 10 of 10 as counted after carrot, 5 of 10 after sausage.
+  - **The offline checks did not locate the failing step.** After sausage they flagged the releases (carrot on time
+    0.1, grape early 0.8), but the arm failed at the grasp. After carrot they said grape's releases were on time
+    (1.0) and its reach implausible (0.2), but the arm grasped 6 of 10 and released 1.
   - **On sausage seq_ft behaves like the sausage-alone model:** level success, and the same 76 failure.
 - **Not shown:**
   - **That projection alone made the difference.** seq_ft trains all 53.95M parameters; GPM projects 41.95M and
@@ -215,21 +294,24 @@ With carrot 104 counted by its end state (the carrot in the pot), the total woul
   - **The same day and light as e999's runs:** e999 ran on 7 Dec, also without sun. The order within each session is
     blocked, so any drift falls on the later tasks; here grape ran last.
 
-## 9. Next
+## 10. Next
 
 - **LoRA over the three tasks** (grape → carrot → sausage as one chain, like e999 and seq_ft): the queue step is
   committed (`266586c`: `lora_b` resumes `piper_grape_carrot__lora__seed0`'s `stage1.pt` onto sausage, ~14 h plus
   ~0.5 h of checks) and not launched. The user will plan it. The two per-task LoRA runs from the weekend stay on disk
   and are not on the arm.
-- The Wasabi backup, after the session.
+- The Wasabi backup: run 15:14–15:19 after the `stage2.pt` blocks (UPLOAD DONE ok, size-only check clean); to run again
+  for the `stage1.pt` blocks.
 
-## 10. Files
+## 11. Files
 
 ```
 results/piper_rollouts/2026-12-14/
   1356…–1409…_rollout/       # sausage (10)
   1416…–1432…_rollout/       # carrot (11; 141948 is 27's first run, stopped; 142059 its rerun, not counted)
   1438…–1455…_rollout/       # grape (10)
+  1520…–1535…_rollout/       # stage1.pt, grape (10)
+  1539…–1554…_rollout/       # stage1.pt, carrot (11; 154515 is 27's first run, 154652 its counted rerun)
   diag/                      # 11 Dec's scripts, pointed at this day
     pick_place_events.py, pick_place_sheets.py, timeline_sheet.py, light_check.py, light.json, light_check.txt,
     scene_diff.py, scene_diff.txt
@@ -239,6 +321,9 @@ results/piper_rollouts/2026-12-14/
               tl_141620_5.jpg, tl_141620_5b.jpg, tl_143235_104.jpg
     grape/    grape_events.json, grape_events.txt, all_closes.py, all_closes.txt, seqft_grape_*.jpg,
               tl_144029_7.jpg, tl_144744_34.jpg, ends_7_34.jpg, end_34.jpg
+    grape_s1/ grape_s1_events.json, grape_s1_events.txt, all_closes.txt, seqft_s1_grape_*.jpg
+    carrot_s1/ carrot_s1_events.json, carrot_s1_events.txt, all_closes.txt, seqft_s1_carrot_*.jpg
 results/piper_cl/piper_grape_carrot_sausage__seq_ft__seed0/   # the run and its checks (§1)
+results/piper_cl/piper_grape_carrot__seq_ft__seed0/            # its stage 1 and checks (§7)
 results/piper_queue/baselines/queue_20261211_210953/          # the queue's logs
 ```
