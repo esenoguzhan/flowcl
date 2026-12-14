@@ -4,10 +4,13 @@
 #     two-task run piper_grape_carrot from the adopted F1 grape model, then a resume onto piper_grape_carrot_sausage at
 #     stage 2. It inherits the seed namespace piper_grape_carrot__seq_ft__seed0, so its batches, flow times and noise
 #     are e999's. It is a whole-method control: GPM also freezes what seq_ft trains.
-#   * per-task LoRA (configs/method/lora.yaml, rank 16, lr 3e-5; the registered LIBERO selection): two-task runs from
-#     the same grape model, piper_grape_carrot and piper_grape_sausage. Each stage1.pt is the frozen grape model with
-#     that task's adapters trained and merged, i.e. one task's model of a per-task adapter deployment (grape's is the
-#     grape model itself). Carrot's run shares e999's namespace; sausage's is piper_grape_sausage__seq_ft__seed0.
+#   * LoRA on the same three-task path (configs/method/lora.yaml, rank 16, lr 3e-5; the registered LIBERO selection;
+#     sequential merged LoRA): the two-task run piper_grape_carrot from the adopted grape model (lora_carrot: the frozen
+#     grape model with carrot's adapters trained and merged), then a resume onto piper_grape_carrot_sausage at stage 2
+#     (lora_b: fresh adapters for sausage on that model, merged). One model after the three tasks, as e999 and seq_ft
+#     (added 14 Dec: the user wants LoRA over the three tasks, not only per task). Same namespace as e999.
+#   * per-task LoRA for sausage: the two-task run piper_grape_sausage from the grape model (namespace
+#     piper_grape_sausage__seq_ft__seed0), one task's model of a per-task adapter deployment.
 # Every run adopts the F1 grape model as stage 0 (pinned by SHA-256) with its frozen stats, at e999's recipe and
 # budgets (carrot 36,200 steps, sausage 72,400). Steps, in order:
 #   1. the stats gate: scripts/hw/piper_stats_fit.py --verify must find a passing report for exactly the grape final.pt,
@@ -15,7 +18,8 @@
 #   2. seqft_a, its stage-1 checks (e99's stage-1 set: offline and relight on grape and carrot, grape's start), seqft_b,
 #      its stage-2 checks (e999's set: offline and relight on all three, start on grape and sausage, the release pair
 #      check stage1 -> stage2 "after sausage");
-#   3. lora_carrot and its checks on carrot; 4. lora_sausage and its checks on sausage.
+#   3. lora_carrot, its checks (carrot's, then grape's: offline, relight, start), lora_b, its stage-2 checks (e999's set,
+#      the release pair lora_carrot -> lora_b); 4. lora_sausage and its checks on sausage.
 # A run is admitted only if its training plus its checks fit before the deadline (seqft_a: both halves).
 # Validated completion: a step is skipped only if scripts/hw/piper_queue_outputs.py accepts its output: the stage
 # checkpoint loads (load_checkpoint on CPU) as the right stage and task, and train/stageK_record.json gives that stage,
@@ -60,7 +64,7 @@ DRY=${QUEUE_DRY_RUN:-0}
 PY="$(pwd)/.venv/bin/python"
 OUTPUTS=(scripts/hw/piper_queue_outputs.py)
 STAGE=36200
-MIN_FREE_GB=15                 # the window refuses below 20 GB; the four runs write about 7 GB
+MIN_FREE_GB=15                 # the window refuses below 20 GB; the five runs write about 8 GB
 GRAPE=new_grape_plus_trim2_ho10_336
 CARROT=carrot_pot_trim2_ho10_336
 SAUSAGE=sausage_pan_lid_trim2_ho10_336
@@ -72,6 +76,7 @@ SEQ_A=$CL/piper_grape_carrot__seq_ft__seed0
 SEQ_B=$CL/piper_grape_carrot_sausage__seq_ft__seed0
 LORA_C=$CL/piper_grape_carrot__lora__seed0
 LORA_S=$CL/piper_grape_sausage__lora__seed0
+LORA_B=$CL/piper_grape_carrot_sausage__lora__seed0
 FWD_NS=piper_grape_carrot__seq_ft__seed0
 SAUS_NS=piper_grape_sausage__seq_ft__seed0
 # Seconds per training step (the smoke's measured times x 1.2) and the checks' hours.
@@ -81,6 +86,7 @@ LORA_S_PER_STEP=0.81
 SEQFT_A_CHECKS=0.3
 SEQFT_B_CHECKS=0.6
 LORA_CHECKS=0.3
+LORA_B_CHECKS=0.6
 FLAGS=(--augment-daylight 0.3 --augment-shadow 0.5 --augment-shadow-maps datasets/piper/shadow_maps/table2_train.npz
        --augment-shadow-map-share 0.5 --augment-shift-px 8)
 RECIPE=(--embodiment agilex_piper_table2_336 --policy flowpolicy_base_t1300 --seed 0 --amp --steps-per-task "$STAGE"
@@ -239,9 +245,10 @@ pairing() {
 
 # ---- checks ----------------------------------------------------------------------------------------------------------
 
-# check KIND NAME TASK CK OUT: one offline, relight or start check, its report validated first
+# check KIND NAME TASK CK OUT [STAGE1]: one offline, relight, start or release pair check (pair: STAGE1 -> CK), its
+# report validated first
 check() {
-    local kind=$1 name=$2 task=$3 ck=$4 out=$5
+    local kind=$1 name=$2 task=$3 ck=$4 out=$5 stage1=${6:-}
     [ $STOPPED = 1 ] && return 3
     local rc
     if [ -e "$out" ]; then
@@ -261,7 +268,7 @@ check() {
                      --eval-task "$task" --out "$out" ;;
         start) bounded "$name" "$out" 0.5 2700 "$PY" scripts/hw/piper_start_check.py --checkpoint "$ck" \
                    --task "$task" --out "$out" ;;
-        pair) bounded "$name" "$out" 0.5 3600 "$PY" scripts/hw/piper_release_check.py pair --stage1 "$SEQ_A/checkpoints/stage1.pt" \
+        pair) bounded "$name" "$out" 0.5 3600 "$PY" scripts/hw/piper_release_check.py pair --stage1 "$stage1" \
                   --stage2 "$ck" --comparison "after sausage" --out "$out" ;;
     esac
     rc=$?
@@ -302,7 +309,7 @@ checks_seqft_b() {
         task=${name#*:}; name=${name%%:*}
         check start "start_seqft_s2_$name" "$task" "$ck" "$SEQ_B/start_check_$name.json"
     done
-    check pair release_pair_seqft "" "$ck" "$SEQ_B/release_check/pair.json"
+    check pair release_pair_seqft "" "$ck" "$SEQ_B/release_check/pair.json" "$SEQ_A/checkpoints/stage1.pt"
 }
 
 checks_lora() {   # checks_lora NAME TASK DIR
@@ -310,6 +317,31 @@ checks_lora() {   # checks_lora NAME TASK DIR
     for kind in offline relight start; do
         check $kind "${kind}_lora_$name" "$task" "$dir/checkpoints/stage1.pt" "$dir/${kind}_check_$name.json"
     done
+}
+
+# grape on lora_carrot's stage1.pt, as seqft_a's: the three-task LoRA chain's stage 1 (its carrot checks are checks_lora's)
+checks_lora_s1_grape() {
+    local ck=$LORA_C/checkpoints/stage1.pt kind
+    for kind in offline relight start; do
+        check $kind "${kind}_lora_s1_grape" "$GRAPE" "$ck" "$LORA_C/${kind}_check_grape.json"
+    done
+}
+
+checks_lora_b() {
+    local ck=$LORA_B/checkpoints/stage2.pt name task
+    for name in grape:$GRAPE carrot:$CARROT sausage:$SAUSAGE; do
+        task=${name#*:}; name=${name%%:*}
+        check offline "offline_lora_s2_$name" "$task" "$ck" "$LORA_B/offline_check_$name.json"
+    done
+    for name in grape:$GRAPE carrot:$CARROT sausage:$SAUSAGE; do
+        task=${name#*:}; name=${name%%:*}
+        check relight "relight_lora_s2_$name" "$task" "$ck" "$LORA_B/relight_check_$name.json"
+    done
+    for name in grape:$GRAPE sausage:$SAUSAGE; do
+        task=${name#*:}; name=${name%%:*}
+        check start "start_lora_s2_$name" "$task" "$ck" "$LORA_B/start_check_$name.json"
+    done
+    check pair release_pair_lora "" "$ck" "$LORA_B/release_check/pair.json" "$LORA_C/checkpoints/stage1.pt"
 }
 
 # ---- the chains ------------------------------------------------------------------------------------------------------
@@ -348,11 +380,34 @@ lora_chain() {   # lora_chain NAME TASK DIR CURRICULUM STEPS NS
     checks_lora "$name" "$task" "$dir"
 }
 
+# The three-task LoRA chain: lora_carrot (lora_chain), grape's checks on it, then lora_b resumes its stage1.pt.
+lora_fwd_chain() {
+    local b v
+    b=$(est $((2 * STAGE)) $LORA_S_PER_STEP)
+    # As seqft_b: if lora_carrot is to be trained again, its old lora_b goes too (one chain's checkpoints and checks).
+    valid_run "$LORA_C" 1 "$CARROT" "$STAGE"
+    v=$?
+    if { [ $v -eq 10 ] || [ $v -eq 11 ]; } && [ -e "$LORA_B" ] && [ $STOPPED = 0 ]; then
+        quarantine_run "$LORA_B" "stale (lora_carrot is trained again)"
+    fi
+    lora_chain carrot "$CARROT" "$LORA_C" piper_grape_carrot "$STAGE" "$FWD_NS"
+    [ $STOPPED = 1 ] && return 3
+    valid_run "$LORA_C" 1 "$CARROT" "$STAGE" || return 1      # lora_carrot failed (in FAILED): no stage 2 on it
+    checks_lora_s1_grape || [ $STOPPED = 0 ] || return 3
+    local src_sha
+    src_sha=$(sha_of "$LORA_C/checkpoints/stage1.pt")
+    train lora_b "$LORA_B" 2 "$SAUSAGE" "$((2 * STAGE))" "$FWD_NS" "$(hours "$b + $LORA_B_CHECKS")" "$b" \
+        "$PY" scripts/run_continual.py --curriculum piper_grape_carrot_sausage --method lora "${RECIPE[@]}" \
+        --resume-run "$LORA_C" --start-stage 2 --resume-sha256 "$src_sha" --results-root "$CL" || return $?
+    pairing lora_b "$LORA_B" "$FWD_NS"
+    checks_lora_b
+}
+
 all_chains() {
     stats_gate || return $?
     seqft_chain
     [ $STOPPED = 1 ] && return 3
-    lora_chain carrot "$CARROT" "$LORA_C" piper_grape_carrot "$STAGE" "$FWD_NS"
+    lora_fwd_chain
     [ $STOPPED = 1 ] && return 3
     lora_chain sausage "$SAUSAGE" "$LORA_S" piper_grape_sausage "$((2 * STAGE))" "$SAUS_NS"
 }

@@ -9,6 +9,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 
 import numpy as np
@@ -718,23 +719,29 @@ def test_rev3_curriculum_reverses_the_forward_three():
         assert stage.n_demos == get_task(stage.task_key.split("/", 1)[1]).n_train
 
 
-# ---- the forward three-task design's baselines (11 Dec 2026): seq_ft on e999's path, per-task LoRA; validated outputs
+# ---- the forward three-task design's baselines (11 Dec 2026): seq_ft and LoRA on e999's path (LoRA's stage 2 added
+# 14 Dec), per-task LoRA for sausage; validated outputs
 
 BASE_CL = "res/piper_cl"
 BASE_SEQ_A = f"{BASE_CL}/piper_grape_carrot__seq_ft__seed0"
 BASE_SEQ_B = f"{BASE_CL}/piper_grape_carrot_sausage__seq_ft__seed0"
 BASE_LORA_C = f"{BASE_CL}/piper_grape_carrot__lora__seed0"
 BASE_LORA_S = f"{BASE_CL}/piper_grape_sausage__lora__seed0"
+BASE_LORA_B = f"{BASE_CL}/piper_grape_carrot_sausage__lora__seed0"
 BASE_GRAPE_CK = "res/piper_weekend/plus45_shift8/single__piper__new_grape_plus_trim2_ho10_336__seed0/checkpoints/final.pt"
 BASE_SEQ_A_CHECKS = ["offline_seqft_s1_grape", "offline_seqft_s1_carrot", "relight_seqft_s1_grape",
                      "relight_seqft_s1_carrot", "start_seqft_s1_grape"]
 BASE_SEQ_B_CHECKS = ["offline_seqft_s2_grape", "offline_seqft_s2_carrot", "offline_seqft_s2_sausage",
                      "relight_seqft_s2_grape", "relight_seqft_s2_carrot", "relight_seqft_s2_sausage",
                      "start_seqft_s2_grape", "start_seqft_s2_sausage", "release_pair_seqft"]
-BASE_LORA_C_CHECKS = ["offline_lora_carrot", "relight_lora_carrot", "start_lora_carrot"]
+BASE_LORA_C_CHECKS = ["offline_lora_carrot", "relight_lora_carrot", "start_lora_carrot",
+                      "offline_lora_s1_grape", "relight_lora_s1_grape", "start_lora_s1_grape"]
+BASE_LORA_B_CHECKS = ["offline_lora_s2_grape", "offline_lora_s2_carrot", "offline_lora_s2_sausage",
+                      "relight_lora_s2_grape", "relight_lora_s2_carrot", "relight_lora_s2_sausage",
+                      "start_lora_s2_grape", "start_lora_s2_sausage", "release_pair_lora"]
 BASE_LORA_S_CHECKS = ["offline_lora_sausage", "relight_lora_sausage", "start_lora_sausage"]
 BASE_ORDER = ["stats_fit", "seqft_a", *BASE_SEQ_A_CHECKS, "seqft_b", *BASE_SEQ_B_CHECKS,
-              "lora_carrot", *BASE_LORA_C_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS]
+              "lora_carrot", *BASE_LORA_C_CHECKS, "lora_b", *BASE_LORA_B_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS]
 
 
 def baselines(tmp_path, hours, logs="logs", grape: bytes | None = b"grape-v1", **env_extra):
@@ -765,25 +772,32 @@ def test_baselines_queue_trains_on_the_forward_path_then_checks(tmp_path):
     for step, curriculum, method in (("seqft_a", "piper_grape_carrot", "seq_ft"),
                                      ("seqft_b", "piper_grape_carrot_sausage", "seq_ft"),
                                      ("lora_carrot", "piper_grape_carrot", "lora"),
+                                     ("lora_b", "piper_grape_carrot_sausage", "lora"),
                                      ("lora_sausage", "piper_grape_sausage", "lora")):
         for arg in (*recipe, f"--curriculum {curriculum} ", f"--method {method} ", f"--results-root {tmp_path / BASE_CL}"):
             assert arg in steps[step], (step, arg)
     for step in ("seqft_a", "lora_carrot", "lora_sausage"):
         assert f"--init-stage0-checkpoint {grape}" in steps[step] and "--resume-run" not in steps[step]
-    b = steps["seqft_b"]
-    assert f"--resume-run {tmp_path / BASE_SEQ_A} --start-stage 2 --resume-sha256 {sha(b'dry-ckpt')}" in b
-    assert "--init-stage0-checkpoint" not in b
-    pair = steps["release_pair_seqft"]
-    assert f"--stage1 {tmp_path / BASE_SEQ_A}/checkpoints/stage1.pt" in pair
-    assert f"--stage2 {tmp_path / BASE_SEQ_B}/checkpoints/stage2.pt" in pair and "after sausage" in pair
-    assert "--tasks" not in pair                                   # e999's pair check: grape and carrot (the default)
+    for step, src in (("seqft_b", BASE_SEQ_A), ("lora_b", BASE_LORA_C)):
+        b = steps[step]
+        assert f"--resume-run {tmp_path / src} --start-stage 2 --resume-sha256 {sha(b'dry-ckpt')}" in b
+        assert "--init-stage0-checkpoint" not in b
+    for step, one, two in (("release_pair_seqft", BASE_SEQ_A, BASE_SEQ_B), ("release_pair_lora", BASE_LORA_C, BASE_LORA_B)):
+        pair = steps[step]
+        assert f"--stage1 {tmp_path / one}/checkpoints/stage1.pt" in pair
+        assert f"--stage2 {tmp_path / two}/checkpoints/stage2.pt" in pair and "after sausage" in pair
+        assert "--tasks" not in pair                               # e999's pair check: grape and carrot (the default)
     for step in BASE_SEQ_A_CHECKS:
         assert f"{BASE_SEQ_A}/checkpoints/stage1.pt" in steps[step], step
     for step in BASE_SEQ_B_CHECKS[:-1]:
         assert f"{BASE_SEQ_B}/checkpoints/stage2.pt" in steps[step], step
-    for step in BASE_LORA_C_CHECKS + BASE_LORA_S_CHECKS:
-        assert "/checkpoints/stage1.pt" in steps[step], step
-    for name in ("seqft_a", "seqft_b", "lora_carrot"):
+    for step in BASE_LORA_C_CHECKS:
+        assert f"{BASE_LORA_C}/checkpoints/stage1.pt" in steps[step], step
+    for step in BASE_LORA_B_CHECKS[:-1]:
+        assert f"{BASE_LORA_B}/checkpoints/stage2.pt" in steps[step], step
+    for step in BASE_LORA_S_CHECKS:
+        assert f"{BASE_LORA_S}/checkpoints/stage1.pt" in steps[step], step
+    for name in ("seqft_a", "seqft_b", "lora_carrot", "lora_b"):
         assert f"pairing {name}: seed namespace piper_grape_carrot__seq_ft__seed0" in log
     assert "pairing lora_sausage: seed namespace piper_grape_sausage__seq_ft__seed0" in log
 
@@ -809,7 +823,7 @@ def test_baselines_relaunch_skips_every_valid_output(tmp_path):
     baselines(tmp_path, 1000, "l1")
     done, log, _ = baselines(tmp_path, 1000, "l2")
     assert done.returncode == 0 and started(log) == [] and "QUEUE DONE ok" in log
-    assert "stats gate: a valid pass" in log and log.count("SKIP ") == 4 + len(BASE_ORDER) - 5
+    assert "stats gate: a valid pass" in log and log.count("SKIP ") == len(BASE_ORDER) - 1   # all but stats_fit
     assert "MOVED" not in log
 
 
@@ -866,8 +880,9 @@ def test_baselines_truncated_checkpoint_and_report_are_redone(tmp_path):
     (seq_b / "offline_check_sausage.json").write_text("{\"held_out\": ")
     done, log, _ = baselines(tmp_path, 1000, "l2")
     assert done.returncode == 0, log
-    assert started(log) == ["offline_seqft_s2_sausage", "lora_carrot", *BASE_LORA_C_CHECKS]
+    assert started(log) == ["offline_seqft_s2_sausage", "lora_carrot", *BASE_LORA_C_CHECKS, "lora_b", *BASE_LORA_B_CHECKS]
     assert f"MOVED invalid (see validate.log) {lora_c}" in log
+    assert f"MOVED stale (lora_carrot is trained again) {tmp_path / BASE_LORA_B}" in log
     assert f"MOVED invalid {seq_b / 'offline_check_sausage.json'}" in log
     assert list(seq_b.glob("offline_check_sausage.json.invalid.*"))
 
@@ -886,7 +901,33 @@ def test_baselines_output_that_does_not_validate_fails_its_step(tmp_path):
     assert done.returncode == 1 and "lora_carrot exited 0 but its output does not validate" in log
     assert "QUEUE DONE FAILED: lora_carrot" in log
     assert not set(BASE_LORA_C_CHECKS) & set(started(log))          # no checks on a broken checkpoint
+    assert not {"lora_b", *BASE_LORA_B_CHECKS} & set(started(log))   # and no stage 2 on it
     assert "start_lora_sausage" in started(log) and "release_pair_seqft" in started(log)
+
+
+def test_baselines_stale_lora_b_goes_with_a_redone_lora_carrot(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    (tmp_path / BASE_LORA_C / "train" / "stage1_record.json").unlink()  # lora_carrot no longer validates
+    done, log, _ = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["lora_carrot", *BASE_LORA_C_CHECKS, "lora_b", *BASE_LORA_B_CHECKS]
+    assert "stale (lora_carrot is trained again)" in log
+
+
+def test_baselines_lora_b_alone_after_the_weekend(tmp_path):
+    # 14 Dec: every weekend output is there and valid, lora_b and the new checks are not: only they run, and lora_b is
+    # admitted only with its 16.89 h (training and checks) and the 15 min margin before the deadline.
+    baselines(tmp_path, 1000, "l1")
+    for kind in ("offline", "relight", "start"):
+        (tmp_path / BASE_LORA_C / f"{kind}_check_grape.json").unlink()
+    shutil.rmtree(tmp_path / BASE_LORA_B)
+    done, log, _ = baselines(tmp_path, 17.1, "l2")
+    assert started(log) == BASE_LORA_C_CHECKS[3:] and "STOP before lora_b: 16.89 h" in log
+    assert "QUEUE STOPPED (deadline)" in log
+    done, log, _ = baselines(tmp_path, 17.2, "l3")
+    assert done.returncode == 0, log
+    assert started(log) == ["lora_b", *BASE_LORA_B_CHECKS] and "MOVED" not in log
+    assert "lora_b: training 16.29 h, 16.89 h with its checks" in log and log.rstrip().endswith("QUEUE DONE ok")
 
 
 def test_baselines_retry_recovers_a_failed_run(tmp_path):
@@ -910,7 +951,7 @@ def test_baselines_pass_registry_task_names(tmp_path):
     for name in ("stats_fit", "stats_verify"):
         (tasks,) = re.findall(r"--tasks (.+?)(?: --out|$)", steps[name].splitlines()[0])
         assert tasks.split() == ["carrot_pot_trim2_ho10_336", "sausage_pan_lid_trim2_ho10_336"], name
-    checks = BASE_SEQ_A_CHECKS + BASE_SEQ_B_CHECKS[:-1] + BASE_LORA_C_CHECKS + BASE_LORA_S_CHECKS
+    checks = BASE_SEQ_A_CHECKS + BASE_SEQ_B_CHECKS[:-1] + BASE_LORA_C_CHECKS + BASE_LORA_B_CHECKS[:-1] + BASE_LORA_S_CHECKS
     named = {s: re.search(r"--(?:eval-)?task (\S+)", steps[s]).group(1) for s in checks}
     for step, task in named.items():
         assert get_task(task).name == task, step

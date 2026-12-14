@@ -37,6 +37,7 @@ BASELINE_RUNS = {
     "piper_grape_carrot_sausage__seq_ft__seed0": (2, SAUSAGE, 72400, FORWARD_NAMESPACE),
     "piper_grape_carrot__lora__seed0": (1, CARROT, 36200, FORWARD_NAMESPACE),
     "piper_grape_sausage__lora__seed0": (1, SAUSAGE, 72400, "piper_grape_sausage__seq_ft__seed0"),
+    "piper_grape_carrot_sausage__lora__seed0": (2, SAUSAGE, 72400, FORWARD_NAMESPACE),
 }
 BASELINE_REPORTS = {
     "piper_grape_carrot__seq_ft__seed0": [
@@ -46,9 +47,15 @@ BASELINE_REPORTS = {
         "offline_check_grape.json", "offline_check_carrot.json", "offline_check_sausage.json",
         "relight_check_grape.json", "relight_check_carrot.json", "relight_check_sausage.json",
         "start_check_grape.json", "start_check_sausage.json", "release_check/pair.json"],
-    "piper_grape_carrot__lora__seed0": ["offline_check_carrot.json", "relight_check_carrot.json", "start_check_carrot.json"],
+    "piper_grape_carrot__lora__seed0": [
+        "offline_check_carrot.json", "relight_check_carrot.json", "start_check_carrot.json",
+        "offline_check_grape.json", "relight_check_grape.json", "start_check_grape.json"],
     "piper_grape_sausage__lora__seed0": ["offline_check_sausage.json", "relight_check_sausage.json",
                                          "start_check_sausage.json"],
+    "piper_grape_carrot_sausage__lora__seed0": [
+        "offline_check_grape.json", "offline_check_carrot.json", "offline_check_sausage.json",
+        "relight_check_grape.json", "relight_check_carrot.json", "relight_check_sausage.json",
+        "start_check_grape.json", "start_check_sausage.json", "release_check/pair.json"],
 }
 
 
