@@ -740,8 +740,28 @@ BASE_LORA_B_CHECKS = ["offline_lora_s2_grape", "offline_lora_s2_carrot", "offlin
                       "relight_lora_s2_grape", "relight_lora_s2_carrot", "relight_lora_s2_sausage",
                       "start_lora_s2_grape", "start_lora_s2_sausage", "release_pair_lora"]
 BASE_LORA_S_CHECKS = ["offline_lora_sausage", "relight_lora_sausage", "start_lora_sausage"]
+BASE_REPLAY_A = f"{BASE_CL}/piper_grape_carrot__replay_p20__seed0"
+BASE_REPLAY_B = f"{BASE_CL}/piper_grape_carrot_sausage__replay_p20__seed0"
+BASE_REPLAY_A_CHECKS = [c.replace("seqft", "replay") for c in BASE_SEQ_A_CHECKS]
+BASE_REPLAY_B_CHECKS = [c.replace("seqft", "replay") for c in BASE_SEQ_B_CHECKS]
 BASE_ORDER = ["stats_fit", "seqft_a", *BASE_SEQ_A_CHECKS, "seqft_b", *BASE_SEQ_B_CHECKS,
-              "lora_carrot", *BASE_LORA_C_CHECKS, "lora_b", *BASE_LORA_B_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS]
+              "lora_carrot", *BASE_LORA_C_CHECKS, "lora_b", *BASE_LORA_B_CHECKS, "lora_sausage", *BASE_LORA_S_CHECKS,
+              "replay_a", *BASE_REPLAY_A_CHECKS, "replay_b", *BASE_REPLAY_B_CHECKS]
+
+
+def replay_need_h() -> tuple[str, str]:
+    """replay_a's admission (both halves and their checks) and replay_b's, as the queue computes them."""
+    text = (ROOT / "scripts" / "queue_piper_baselines.sh").read_text()
+    s_per_step = float(re.search(r"^REPLAY_S_PER_STEP=([0-9.]+)", text, re.M).group(1))
+    a, b = round(36200 * s_per_step / 3600, 2), round(72400 * s_per_step / 3600, 2)
+    return f"{a + 0.3 + b + 0.6:.2f}", f"{b + 0.6:.2f}"
+
+
+def outputs_module():
+    spec = importlib.util.spec_from_file_location("outputs", ROOT / "scripts/hw/piper_queue_outputs.py")
+    out = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(out)
+    return out
 
 
 def baselines(tmp_path, hours, logs="logs", grape: bytes | None = b"grape-v1", **env_extra):
@@ -773,16 +793,19 @@ def test_baselines_queue_trains_on_the_forward_path_then_checks(tmp_path):
                                      ("seqft_b", "piper_grape_carrot_sausage", "seq_ft"),
                                      ("lora_carrot", "piper_grape_carrot", "lora"),
                                      ("lora_b", "piper_grape_carrot_sausage", "lora"),
-                                     ("lora_sausage", "piper_grape_sausage", "lora")):
+                                     ("lora_sausage", "piper_grape_sausage", "lora"),
+                                     ("replay_a", "piper_grape_carrot", "replay_p20"),
+                                     ("replay_b", "piper_grape_carrot_sausage", "replay_p20")):
         for arg in (*recipe, f"--curriculum {curriculum} ", f"--method {method} ", f"--results-root {tmp_path / BASE_CL}"):
             assert arg in steps[step], (step, arg)
-    for step in ("seqft_a", "lora_carrot", "lora_sausage"):
+    for step in ("seqft_a", "lora_carrot", "lora_sausage", "replay_a"):
         assert f"--init-stage0-checkpoint {grape}" in steps[step] and "--resume-run" not in steps[step]
-    for step, src in (("seqft_b", BASE_SEQ_A), ("lora_b", BASE_LORA_C)):
+    for step, src in (("seqft_b", BASE_SEQ_A), ("lora_b", BASE_LORA_C), ("replay_b", BASE_REPLAY_A)):
         b = steps[step]
         assert f"--resume-run {tmp_path / src} --start-stage 2 --resume-sha256 {sha(b'dry-ckpt')}" in b
         assert "--init-stage0-checkpoint" not in b
-    for step, one, two in (("release_pair_seqft", BASE_SEQ_A, BASE_SEQ_B), ("release_pair_lora", BASE_LORA_C, BASE_LORA_B)):
+    for step, one, two in (("release_pair_seqft", BASE_SEQ_A, BASE_SEQ_B), ("release_pair_lora", BASE_LORA_C, BASE_LORA_B),
+                           ("release_pair_replay", BASE_REPLAY_A, BASE_REPLAY_B)):
         pair = steps[step]
         assert f"--stage1 {tmp_path / one}/checkpoints/stage1.pt" in pair
         assert f"--stage2 {tmp_path / two}/checkpoints/stage2.pt" in pair and "after sausage" in pair
@@ -797,7 +820,11 @@ def test_baselines_queue_trains_on_the_forward_path_then_checks(tmp_path):
         assert f"{BASE_LORA_B}/checkpoints/stage2.pt" in steps[step], step
     for step in BASE_LORA_S_CHECKS:
         assert f"{BASE_LORA_S}/checkpoints/stage1.pt" in steps[step], step
-    for name in ("seqft_a", "seqft_b", "lora_carrot", "lora_b"):
+    for step in BASE_REPLAY_A_CHECKS:
+        assert f"{BASE_REPLAY_A}/checkpoints/stage1.pt" in steps[step], step
+    for step in BASE_REPLAY_B_CHECKS[:-1]:
+        assert f"{BASE_REPLAY_B}/checkpoints/stage2.pt" in steps[step], step
+    for name in ("seqft_a", "seqft_b", "lora_carrot", "lora_b", "replay_a", "replay_b"):
         assert f"pairing {name}: seed namespace piper_grape_carrot__seq_ft__seed0" in log
     assert "pairing lora_sausage: seed namespace piper_grape_sausage__seq_ft__seed0" in log
 
@@ -815,7 +842,8 @@ def test_baselines_reports_are_the_ones_the_ready_check_reads(tmp_path):
                          if "check" in str(p.relative_to(cl / name)))
         assert written == sorted(reports), name
         stage, task, steps, namespace = out.BASELINE_RUNS[name]
-        assert out.check_run(cl / name, stage, task, steps, dry=True)[0] == out.VALID
+        parent = cl / out.BASELINE_PARENTS[name] / "checkpoints" / "stage1.pt" if name in out.BASELINE_PARENTS else None
+        assert out.check_run(cl / name, stage, task, steps, dry=True, parent=parent)[0] == out.VALID
         assert out.check_namespace(cl / name, namespace)[0] == out.VALID
 
 
@@ -951,7 +979,8 @@ def test_baselines_pass_registry_task_names(tmp_path):
     for name in ("stats_fit", "stats_verify"):
         (tasks,) = re.findall(r"--tasks (.+?)(?: --out|$)", steps[name].splitlines()[0])
         assert tasks.split() == ["carrot_pot_trim2_ho10_336", "sausage_pan_lid_trim2_ho10_336"], name
-    checks = BASE_SEQ_A_CHECKS + BASE_SEQ_B_CHECKS[:-1] + BASE_LORA_C_CHECKS + BASE_LORA_B_CHECKS[:-1] + BASE_LORA_S_CHECKS
+    checks = (BASE_SEQ_A_CHECKS + BASE_SEQ_B_CHECKS[:-1] + BASE_LORA_C_CHECKS + BASE_LORA_B_CHECKS[:-1]
+              + BASE_LORA_S_CHECKS + BASE_REPLAY_A_CHECKS + BASE_REPLAY_B_CHECKS[:-1])
     named = {s: re.search(r"--(?:eval-)?task (\S+)", steps[s]).group(1) for s in checks}
     for step, task in named.items():
         assert get_task(task).name == task, step
@@ -965,6 +994,97 @@ def test_baselines_in_a_window(tmp_path):
     done, text = dry(tmp_path, "queue_window.sh", ["--deadline", iso(1000), "--no-e3", "--piper-queue", "baselines"])
     assert done.returncode == 0, text
     assert started(text) == BASE_ORDER and "QUEUE DONE ok" in text and "WINDOW DONE piper=0 e3=-" in text
+
+
+# ---- replay at 20 % on the same path (14 Dec 2026), and the stricter output checks -------------------------------------
+
+def test_baselines_replay_is_admitted_only_with_both_halves_after_lora(tmp_path):
+    # Tonight's case: everything but lora_b and replay is done. lora_b (16.89 h) is admitted first; replay_a only with
+    # both halves and their checks; at the fixed dry clock the second admission sees the same deadline.
+    need_a, _ = replay_need_h()
+    baselines(tmp_path, 1000, "l1")
+    for d in (BASE_LORA_B, BASE_REPLAY_A, BASE_REPLAY_B):
+        shutil.rmtree(tmp_path / d)
+    done, log, _ = baselines(tmp_path, float(need_a) + 0.2, "l2")
+    assert started(log) == ["lora_b", *BASE_LORA_B_CHECKS] and f"STOP before replay_a: {need_a} h" in log
+    assert "QUEUE STOPPED (deadline)" in log
+    done, log, steps = baselines(tmp_path, float(need_a) + 0.3, "l3")
+    assert done.returncode == 0, log
+    assert started(log) == ["replay_a", *BASE_REPLAY_A_CHECKS, "replay_b", *BASE_REPLAY_B_CHECKS]
+    assert "--method replay_p20 " in steps["replay_a"] and log.rstrip().endswith("QUEUE DONE ok")
+
+
+def test_baselines_stale_replay_b_goes_with_a_redone_replay_a(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    (tmp_path / BASE_REPLAY_A / "train" / "stage1_record.json").unlink()
+    done, log, _ = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["replay_a", *BASE_REPLAY_A_CHECKS, "replay_b", *BASE_REPLAY_B_CHECKS]
+    assert "stale (replay_a is trained again)" in log
+
+
+def test_baselines_stage_two_from_another_parent_is_redone(tmp_path):
+    baselines(tmp_path, 1000, "l1")
+    conf = tmp_path / BASE_REPLAY_B / "config.yaml"
+    conf.write_text(conf.read_text().replace(sha(b"dry-ckpt"), "another_parent"))
+    done, log, steps = baselines(tmp_path, 1000, "l2")
+    assert done.returncode == 0, log
+    assert started(log) == ["replay_b", *BASE_REPLAY_B_CHECKS]
+    assert f"MOVED invalid (see validate.log) {tmp_path / BASE_REPLAY_B}" in log
+    assert f"--resume-run {tmp_path / BASE_REPLAY_A} --start-stage 2" in steps["replay_b"]
+
+
+def test_baselines_stage_two_written_from_another_parent_fails_its_step(tmp_path):
+    done, log, _ = baselines(tmp_path, 1000, QUEUE_DRY_BAD_PARENT="lora_b")
+    assert done.returncode == 1 and "lora_b exited 0 but its output does not validate" in log
+    assert not set(BASE_LORA_B_CHECKS) & set(started(log)) and "replay_a" in started(log)
+
+
+def test_check_artifacts_needs_every_named_file_and_a_complete_replay_buffer(tmp_path):
+    out = outputs_module()
+    run = tmp_path / "run"
+    (run / "method").mkdir(parents=True)
+    for k in (0, 1):
+        (run / "method" / f"replay_task{k}.pt").write_bytes(f"buffer {k}".encode())
+
+    def extra(tasks=(0, 1), named=(0, 1), last="piper/carrot"):
+        keys = {0: "piper/grape", 1: last}
+        return {"method_registry_name": "replay",
+                "method_artifacts": [{"path": f"method/replay_task{k}.pt", "sha256": sha(f"buffer {k}".encode())}
+                                     for k in named],
+                "method_state": {"buffer": {keys[k]: {"task_idx": k, "fingerprint": "f"} for k in tasks}}}
+
+    assert out.check_artifacts(run, extra(), 1, "piper/carrot")[0] == out.VALID
+    assert out.check_artifacts(run, extra(named=(0,)), 1, "piper/carrot")[0] == out.INVALID    # manifest incomplete
+    assert out.check_artifacts(run, extra(tasks=(0,), named=(0,)), 1, "piper/carrot")[0] == out.INVALID
+    assert out.check_artifacts(run, extra(), 1, "piper/sausage")[0] == out.INVALID             # not this stage's task
+    (run / "method" / "replay_task1.pt").write_bytes(b"cut")
+    assert out.check_artifacts(run, extra(), 1, "piper/carrot")[0] == out.INVALID              # corrupt
+    (run / "method" / "replay_task1.pt").unlink()
+    assert out.check_artifacts(run, extra(), 1, "piper/carrot")[0] == out.INVALID              # missing
+    assert out.check_artifacts(run, {"method_registry_name": "seq_ft"}, 1, "piper/carrot")[0] == out.VALID
+
+
+def test_ready_for_lora_alone_when_replay_was_refused(tmp_path, monkeypatch):
+    out = outputs_module()
+    real = out.check_run
+    monkeypatch.setattr(out, "check_run", lambda *a, **k: real(*a, **{**k, "dry": True}))
+    need_a, _ = replay_need_h()
+    baselines(tmp_path, 1000, "l1")
+    for d in (BASE_REPLAY_A, BASE_REPLAY_B):
+        shutil.rmtree(tmp_path / d)
+    done, log, _ = baselines(tmp_path, float(need_a) + 0.2, "res/piper_queue/baselines")
+    assert "STOP before replay_a" in log and "QUEUE STOPPED (deadline)" in log
+    window = tmp_path / "window.log"
+    window.write_text("WINDOW DONE piper=0 e3=- gpu_idle=yes\n")
+    lora = ["piper_grape_carrot__lora__seed0", "piper_grape_carrot_sausage__lora__seed0"]
+    assert out.ready(window, tmp_path / "res", runs=lora) == []
+    problems = out.ready(window, tmp_path / "res")
+    assert any(p.startswith("queue: ") for p in problems) and any("replay_p20" in p for p in problems)
+    assert out.ready(window, tmp_path / "res", runs=["piper_grape_carrot__replay_p20__seed0"]) != []
+    assert out.ready(window, tmp_path / "res", runs=["nope"]) == ["unknown runs ['nope']"]
+    window.write_text("WINDOW DONE piper=0 e3=- gpu_idle=no\n")
+    assert out.ready(window, tmp_path / "res", runs=lora) != []
 
 
 def test_grape_sausage_curriculum_is_the_forward_runs_grape_then_sausage():

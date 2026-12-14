@@ -159,3 +159,46 @@ def test_stage0_is_bitwise_seq_ft(spec, world):
                        generator=torch.Generator().manual_seed(0), context=ctx(world, 0, batch_size=4))
         weights.append({n: p.detach().clone() for n, p in policy.named_parameters()})
     assert all(torch.equal(weights[0][n], weights[1][n]) for n in weights[0])
+
+
+# ---- buffer_fraction (Piper, 14 Dec 2026): LIBERO's share instead of its count ----------------------------------------
+
+def test_default_replay_is_unchanged():
+    r = Replay()
+    assert r.config() == {"buffer_demos": 10, "replay_fraction": 0.5} and r.display_name is None
+    assert r.n_kept(50) == r.n_kept(114) == 10
+
+
+def test_buffer_fraction_keeps_a_rounded_share_and_names_the_run():
+    r = Replay(buffer_fraction=0.2)
+    assert r.config() == {"buffer_fraction": 0.2, "replay_fraction": 0.5} and r.display_name == "replay_p20"
+    assert [r.n_kept(n) for n in (50, 114, 103, 109, 2)] == [10, 23, 21, 22, 1]   # LIBERO's 10 of 50; Piper's three
+    assert Replay(buffer_fraction=1.0).n_kept(7) == 7 and Replay(buffer_fraction=0.5).display_name == "replay_p50"
+
+
+@pytest.mark.parametrize("kw", [{"buffer_fraction": 0.0}, {"buffer_fraction": 1.5}, {"buffer_fraction": float("nan")},
+                                {"buffer_fraction": float("inf")}, {"buffer_fraction": 0.205},
+                                {"buffer_fraction": 0.2, "buffer_demos": 10}])
+def test_buffer_fraction_is_a_whole_percent_in_zero_one_and_excludes_buffer_demos(kw):
+    with pytest.raises(ValueError):
+        Replay(**kw)
+
+
+def test_buffer_fraction_buffers_the_first_demos_and_round_trips(world, spec, tmp_path):
+    r = through(Replay(buffer_fraction=0.5), world, 2)        # 3 demos per task: 2 kept
+    assert all([ep.meta["demo_idx"] for ep in b["episodes"]] == [0, 1] for b in r._buffer.values())
+    assert r.build_batch(world[TASKS[2]], 2) is not None
+    run = tmp_path / "run"
+    paths = r.save_artifacts(run / "method", 1, context=ctx(world, 1))
+    extra = checkpoint_extra(r, paths, run)
+    assert Replay(buffer_fraction=0.5).restore_state(extra, run, 1)["tasks"] == TASKS[:2]
+    with pytest.raises(ValueError, match="config"):
+        Replay(buffer_demos=2).restore_state(extra, run, 1)      # same demos, another definition: refused
+    stats = world[TASKS[0]].stats
+    gappy = demos(spec, TASKS[0])
+    for i, ep in enumerate(gappy):
+        ep.meta["demo_idx"] = i + 1
+    bad = TaskContext(task_key=TASKS[0], dataset=ChunkedActionDataset(gappy, spec, stats), device="cpu",
+                      seed_namespace_run_id="ns", batch_size=8)
+    with pytest.raises(ValueError, match="expected demos 0..1"):
+        Replay(buffer_fraction=0.5).on_task_end(None, 0, context=bad)

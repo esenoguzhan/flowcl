@@ -1,0 +1,9 @@
+# replay_p20: replay (configs/method/replay.yaml, flowcl/methods/replay.py) keeping LIBERO's 20 % share of each finished
+# task's demos instead of its count of 10 (the user, 14 Dec 2026). On LIBERO 10 of 50 demos is 20 %; on Piper 10 would be
+# only 9 % (grape 114, carrot 103). Rounded to nearest: grape 23, carrot 21, sausage 22, demos 0..k-1 of each task's
+# training demos in cache order. Half of each batch from the buffer, as replay.yaml. Not exemplar-free: on Piper it is
+# the replay reference for the forward three-task design, not an upper bound. Run ids carry "replay_p20".
+name: replay
+
+buffer_fraction: 0.2
+replay_fraction: 0.5

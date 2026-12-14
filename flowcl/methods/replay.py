@@ -13,6 +13,11 @@ path, bitwise. From T2 on the batches come from replay's own generators
 runner's DataLoader no longer consumes the shared stage generator: after T1, the ``s``/``A_0``
 stream is **not** paired with seq_ft's (the rollout episodes still are).
 
+``buffer_fraction`` (Piper, 14 Dec 2026) keeps LIBERO's share instead of its count: ``⌊f · n + 0.5⌋`` of each task's
+``n`` training demos (at least 1; demos ``0..k-1`` again), e.g. 0.2 keeps 10 of LIBERO's 50 and 23 of Piper grape's
+114. It must be a whole percent, and the run's label says it (``replay_p20``). Without it everything is as before:
+10 demos, the same ``config()`` and run ids.
+
 The buffer violates the exemplar-free setting (``is_exemplar_free = False``). Each task's
 buffered demos are an artifact (``method/replay_task{τ}.pt``, torch tensors) that every later
 stage checkpoint names by SHA-256, so a resumed run restores exactly the same buffer.
@@ -21,6 +26,7 @@ stage checkpoint names by SHA-256, so a resumed run restores exactly the same bu
 from __future__ import annotations
 
 import hashlib
+import math
 import os
 from pathlib import Path
 
@@ -74,13 +80,24 @@ class Replay(BaseMethod):
 
     name = "replay"
 
-    def __init__(self, buffer_demos: int = 10, replay_fraction: float = 0.5) -> None:
+    def __init__(self, buffer_demos: int | None = None, replay_fraction: float = 0.5,
+                 buffer_fraction: float | None = None) -> None:
         super().__init__()
-        if int(buffer_demos) < 1:
-            raise ValueError(f"buffer_demos must be >= 1, got {buffer_demos}")
+        if buffer_demos is not None and buffer_fraction is not None:
+            raise ValueError("give buffer_demos or buffer_fraction, not both")
+        if buffer_fraction is None:
+            buffer_demos = 10 if buffer_demos is None else buffer_demos
+            if int(buffer_demos) < 1:
+                raise ValueError(f"buffer_demos must be >= 1, got {buffer_demos}")
+            self.buffer_demos: int | None = int(buffer_demos)
+            self.buffer_fraction: float | None = None
+        else:
+            f = float(buffer_fraction)
+            if not math.isfinite(f) or not 0.0 < f <= 1.0 or abs(f * 100 - round(f * 100)) > 1e-9:
+                raise ValueError(f"buffer_fraction must be a whole percent in (0, 1], got {buffer_fraction}")
+            self.buffer_demos, self.buffer_fraction = None, f
         if not 0.0 < float(replay_fraction) < 1.0:
             raise ValueError(f"replay_fraction must lie in (0, 1), got {replay_fraction}")
-        self.buffer_demos = int(buffer_demos)
         self.replay_fraction = float(replay_fraction)
         # task key -> (task index, buffered episodes, fingerprint), in curriculum order
         self._buffer: dict[str, dict] = {}
@@ -90,7 +107,22 @@ class Replay(BaseMethod):
         self._batch_size: int | None = None
 
     def config(self) -> dict:
+        if self.buffer_fraction is not None:
+            return {"buffer_fraction": self.buffer_fraction, "replay_fraction": self.replay_fraction}
         return {"buffer_demos": self.buffer_demos, "replay_fraction": self.replay_fraction}
+
+    @property
+    def display_name(self) -> str | None:
+        """``replay_p<percent>`` with a buffer fraction, so the run id names it; else None (the registry name)."""
+        if self.buffer_fraction is None:
+            return None
+        return f"replay_p{round(self.buffer_fraction * 100)}"
+
+    def n_kept(self, n_task: int) -> int:
+        """How many of a task's ``n_task`` training demos the buffer keeps."""
+        if self.buffer_fraction is None:
+            return int(self.buffer_demos)
+        return max(1, math.floor(self.buffer_fraction * n_task + 0.5))
 
     @property
     def is_exemplar_free(self) -> bool:
@@ -142,10 +174,11 @@ class Replay(BaseMethod):
             raise RuntimeError("replay buffers one task's demos; it needs the task key and dataset")
         own = sorted((ep for ep in context.dataset.episodes if ep.task_id == key),
                      key=lambda ep: ep.meta.get("demo_idx", -1))
-        kept = own[: self.buffer_demos]
+        n = self.n_kept(len(own))
+        kept = own[:n]
         demo_idx = [ep.meta.get("demo_idx") for ep in kept]
-        if demo_idx != list(range(self.buffer_demos)):
-            raise ValueError(f"{key}: expected demos 0..{self.buffer_demos - 1}, found {demo_idx}")
+        if demo_idx != list(range(n)):
+            raise ValueError(f"{key}: expected demos 0..{n - 1}, found {demo_idx}")
         self._buffer[key] = {"task_idx": task_idx, "episodes": kept,
                              "fingerprint": episodes_fingerprint(kept)}
         self._datasets = {}
@@ -215,4 +248,6 @@ class Replay(BaseMethod):
                            for k, b in self._buffer.items()}}
 
     def describe(self) -> str:
-        return f"replay ({self.buffer_demos} demos/task, stores {self.stored_bytes() / 1e6:.1f} MB)"
+        kept = (f"{self.buffer_demos} demos/task" if self.buffer_fraction is None
+                else f"{self.buffer_fraction:.0%} of each task's demos")
+        return f"{self.display_name or 'replay'} ({kept}, stores {self.stored_bytes() / 1e6:.1f} MB)"

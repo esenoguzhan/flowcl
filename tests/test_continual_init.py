@@ -242,3 +242,31 @@ def test_adopted_stage0_a_double_stage_and_two_recoveries(tmp_path, dataset_dir)
     mine = torch.load(c / "checkpoints" / "stage3.pt", weights_only=False)["state_dict"]
     theirs = torch.load(full / "checkpoints" / "stage3.pt", weights_only=False)["state_dict"]
     assert all(torch.equal(mine[k], theirs[k]) for k in theirs)
+
+
+def test_replay_adopts_stage_zero_buffers_its_demos_and_resumes(tmp_path, dataset_dir):
+    """Replay on an adopted stage 0 (the Piper replay_p20 run's path, 14 Dec 2026): stage 0's hooks buffer the adopted
+    task's demos and write the artifact, stage 1 names both buffers (as piper_queue_outputs.py requires), and a resume
+    at stage 1 restores the buffer and reproduces stage 1 bitwise."""
+    import importlib.util
+
+    spec_ = importlib.util.spec_from_file_location("outputs", repo_root() / "scripts/hw/piper_queue_outputs.py")
+    outputs = importlib.util.module_from_spec(spec_)
+    spec_.loader.exec_module(outputs)
+    init = single_task_checkpoint(tmp_path / "single", dataset_dir)
+    kw = run_kw(dataset_dir, tmp_path / "a", init, method_name="replay", method_kwargs={"buffer_fraction": 1.0},
+                probe_every=1)
+    result = run_continual(pair(), **kw)
+    run = tmp_path / "a" / result.run_id
+    assert result.run_id.split("__")[1] == "replay_p100"
+    assert json.loads((run / "identity_stage0.json").read_text())["passed"]
+    assert (run / "method" / "replay_task0.pt").is_file()
+    stage1 = torch.load(run / "checkpoints" / "stage1.pt", weights_only=False)
+    extra = stage1["extra"]
+    assert {k: v["task_idx"] for k, v in extra["method_state"]["buffer"].items()} == {MILK: 0, SAUCE: 1}
+    assert outputs.check_artifacts(run, extra, 1, SAUCE)[0] == outputs.VALID
+    assert outputs.check_artifacts(run, extra, 1, MILK)[0] == outputs.INVALID      # the last buffer is not the task's
+    resumed = run_continual(pair(), **{**kw, "init_checkpoint": None, "results_root": tmp_path / "b",
+                                       "resume_run": run, "start_stage": 1})
+    mine = torch.load(tmp_path / "b" / resumed.run_id / "checkpoints" / "stage1.pt", weights_only=False)["state_dict"]
+    assert all(torch.equal(mine[k], v) for k, v in stage1["state_dict"].items())

@@ -466,6 +466,9 @@ def iter_cache_episodes(
                 meta={
                     "source_file": str(path),
                     "episode_index": int(name),
+                    # LIBERO's meaning (the position in the sorted demo list); training demos come first in a cache,
+                    # so demos 0..n-1 are the first n training demos (replay buffers them by this index).
+                    "demo_idx": int(name),
                     "source": str(g.attrs["source"]),
                     "raw_episode_index": int(g.attrs["raw_episode_index"]),
                 },

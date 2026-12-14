@@ -157,6 +157,28 @@ def test_cache_round_trip_and_checks(tmp_path, spec):
         list(iter_cache_episodes(cache, dataclasses.replace(spec, observation=obs)))
 
 
+def test_cache_episodes_carry_demo_idx_so_replay_can_buffer_them(tmp_path, spec):
+    from flowcl.data.dataset import ChunkedActionDataset
+    from flowcl.data.stats import compute_stats
+    from flowcl.methods.base import TaskContext
+    from flowcl.methods.replay import Replay
+
+    write_dataset(tmp_path / "toy")
+    task = toy_task(tmp_path, exclude=(0,))
+    cache = tmp_path / "cache" / "toy.h5"
+    build_cache(task, tmp_path, cache, spec)
+    episodes = list(iter_cache_episodes(cache, spec))
+    assert [e.meta["demo_idx"] for e in episodes] == [0, 1]           # the cache position: training demos first
+    assert [e.meta["raw_episode_index"] for e in episodes] == [1, 2]
+    train = list(iter_cache_episodes(cache, spec, n_demos=1))
+    stats = compute_stats(train, embodiment=spec.name, task_id="piper/toy")
+    context = TaskContext(task_key="piper/toy", dataset=ChunkedActionDataset(train, spec, stats), device="cpu",
+                          seed_namespace_run_id="ns", batch_size=2)
+    replay = Replay(buffer_fraction=1.0)
+    replay.on_task_end(None, 0, context=context)
+    assert replay.state_dict()["buffer"]["piper/toy"]["demo_idx"] == [0]
+
+
 def test_build_refuses_a_changed_folder(tmp_path, spec):
     write_dataset(tmp_path / "toy")
     task = toy_task(tmp_path)
