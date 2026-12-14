@@ -295,6 +295,31 @@ changes.
     - **Offline missed it:** the checks showed sausage 25 % worse, not the switch of task.
   - **Next:** the reverse model on pot_stove, Fri 11 Dec. It is served by hand with `--task pot_stove_trim2_ho10_336`,
     already up in tmux `rev_potstove`. Then the same-scene instruction test.
+- **Piper baselines for the forward three-task design (grape → carrot → sausage), 11–14 Dec**
+  (`runs/2026-12-14_piper_seqft_arm.md`; queue `scripts/queue_piper_baselines.sh`; exploratory, ahead of F2–F4).
+  - **seq_ft on the arm, Mon 14 Dec:** 13 of 30 against GPM e999's 25 (sausage 8, carrot 5, grape 0). Its model after
+    carrot placed 1 of 10 grapes (holding five over the plate) and 10 of 10 carrots.
+  - **To do, not run yet (noted Mon 14 Dec at the user's request; not tonight, the user plans when):**
+    1. **LoRA over the three tasks as one chain** (sequential merged LoRA, rank 16, lr 3e-5), the comparison the user
+       wants; the weekend only trained LoRA per task (grape → carrot and grape → sausage, two runs).
+       - The queue step is committed (`266586c`): `lora_b` resumes `piper_grape_carrot__lora__seed0`'s `stage1.pt`
+         (`59804c10…`, trained and checked on carrot) onto sausage, 72,400 steps (13.6 h measured on the weekend's
+         sausage LoRA; admitted with 16.89 h plus the 15 min margin), then e999's stage-2 checks and grape's checks on
+         `lora_carrot`. `--check-resume-only` passed on 14 Dec. Every valid weekend output is skipped.
+       - Launch (GPU free, deadline = the next arm session):
+         `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus tmux new-session -d -s gpu_window_$(date +%m%d_%H%M) "bash scripts/queue_window.sh --deadline <ISO> --no-e3 --piper-queue baselines; exec bash"`.
+       - Arm: the same 30 scenes as seq_ft and e999, and `stage1.pt` on grape and carrot to match seq_ft's blocks.
+    2. **Replay as the upper bound ("as top", the user).** `configs/method/replay.yaml`, fixed a priori: the first 10
+       demos of each finished task kept, half of each batch from that buffer. Not exemplar-free, so it is a reference
+       ceiling, not a candidate method. On LIBERO it is the strongest baseline (mean final row 95 / 69 / 95 / 95 over
+       seeds 0–2, `runs/2026-11-15_baselines_seeds1-2.md`).
+       - On 5 Dec the user rejected GPM + replay as a fix for sausage ("against the thesis"). Replay alone as a
+         ceiling is a different role.
+       - Needs a queue step: e999's path (grape adopted, carrot 36,200, then sausage 72,400 by resume), its seed
+         namespace and recipe, with e999's checks. About 17 h at seq_ft's 0.55 s/step; replay's step time on Piper is
+         not measured.
+       - Smoke first: an adopted stage 0 runs replay's `on_task_end` for grape (`flowcl/train/continual.py`), and a
+         resume restores the buffer from its artifact (`flowcl/methods/replay.py`); neither has run on Piper.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
