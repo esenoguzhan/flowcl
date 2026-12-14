@@ -90,14 +90,15 @@ REPLAY_B=$CL/piper_grape_carrot_sausage__replay_p20__seed0
 FWD_NS=piper_grape_carrot__seq_ft__seed0
 SAUS_NS=piper_grape_sausage__seq_ft__seed0
 # Seconds per training step (the smoke's measured times x 1.2) and the checks' hours.
-# Smoke 11 Dec, 300-step stages on ThinkStation-2: seq_ft 0.55 s/step, LoRA 0.68 (its adapters add work).
+# Smoke 11 Dec, 300-step stages on ThinkStation-2: seq_ft 0.55 s/step, LoRA 0.68 (its adapters add work); the full runs
+# took 0.550 and 0.673. Replay smoke 14 Dec: 0.565 (its batches are built in the main process).
 SEQFT_S_PER_STEP=0.66
 LORA_S_PER_STEP=0.81
 SEQFT_A_CHECKS=0.3
 SEQFT_B_CHECKS=0.6
 LORA_CHECKS=0.3
 LORA_B_CHECKS=0.6
-REPLAY_S_PER_STEP=0.66         # placeholder: set from the replay smoke
+REPLAY_S_PER_STEP=0.68         # smoke 14 Dec: 0.565 s/step at stages 1 and 2 (300/600 steps) x 1.2
 REPLAY_A_CHECKS=0.3
 REPLAY_B_CHECKS=0.6
 FLAGS=(--augment-daylight 0.3 --augment-shadow 0.5 --augment-shadow-maps datasets/piper/shadow_maps/table2_train.npz
