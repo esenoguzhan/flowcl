@@ -295,31 +295,40 @@ changes.
     - **Offline missed it:** the checks showed sausage 25 % worse, not the switch of task.
   - **Next:** the reverse model on pot_stove, Fri 11 Dec. It is served by hand with `--task pot_stove_trim2_ho10_336`,
     already up in tmux `rev_potstove`. Then the same-scene instruction test.
-- **Piper baselines for the forward three-task design (grape → carrot → sausage), 11–14 Dec**
+- **Piper baselines for the forward three-task design (grape → carrot → sausage), 11–16 Dec**
   (`runs/2026-12-14_piper_seqft_arm.md`; queue `scripts/queue_piper_baselines.sh`; exploratory, ahead of F2–F4).
   - **seq_ft on the arm, Mon 14 Dec:** 13 of 30 against GPM e999's 25 (sausage 8, carrot 5, grape 0). Its model after
     carrot placed 1 of 10 grapes (holding five over the plate) and 10 of 10 carrots.
-  - **To do, not run yet (noted Mon 14 Dec at the user's request; not tonight, the user plans when):**
-    1. **LoRA over the three tasks as one chain** (sequential merged LoRA, rank 16, lr 3e-5), the comparison the user
-       wants; the weekend only trained LoRA per task (grape → carrot and grape → sausage, two runs).
-       - The queue step is committed (`266586c`): `lora_b` resumes `piper_grape_carrot__lora__seed0`'s `stage1.pt`
-         (`59804c10…`, trained and checked on carrot) onto sausage, 72,400 steps (13.6 h measured on the weekend's
-         sausage LoRA; admitted with 16.89 h plus the 15 min margin), then e999's stage-2 checks and grape's checks on
-         `lora_carrot`. `--check-resume-only` passed on 14 Dec. Every valid weekend output is skipped.
-       - Launch (GPU free, deadline = the next arm session):
-         `DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent/bus tmux new-session -d -s gpu_window_$(date +%m%d_%H%M) "bash scripts/queue_window.sh --deadline <ISO> --no-e3 --piper-queue baselines; exec bash"`.
-       - Arm: the same 30 scenes as seq_ft and e999, and `stage1.pt` on grape and carrot to match seq_ft's blocks.
-    2. **Replay as the upper bound ("as top", the user).** `configs/method/replay.yaml`, fixed a priori: the first 10
-       demos of each finished task kept, half of each batch from that buffer. Not exemplar-free, so it is a reference
-       ceiling, not a candidate method. On LIBERO it is the strongest baseline (mean final row 95 / 69 / 95 / 95 over
-       seeds 0–2, `runs/2026-11-15_baselines_seeds1-2.md`).
-       - On 5 Dec the user rejected GPM + replay as a fix for sausage ("against the thesis"). Replay alone as a
-         ceiling is a different role.
-       - Needs a queue step: e999's path (grape adopted, carrot 36,200, then sausage 72,400 by resume), its seed
-         namespace and recipe, with e999's checks. About 17 h at seq_ft's 0.55 s/step; replay's step time on Piper is
-         not measured.
-       - Smoke first: an adopted stage 0 runs replay's `on_task_end` for grape (`flowcl/train/continual.py`), and a
-         resume restores the buffer from its artifact (`flowcl/methods/replay.py`); neither has run on Piper.
+  - **LoRA and replay trained, Mon 14 – Wed 16 Dec** (`runs/2026-12-16_piper_lora_replay_offline.md`; window
+    `gpu_window_1214_2306`, "QUEUE DONE ok", the ready check passes for all 7 baseline runs). Both follow seq_ft's path,
+    seeds and budgets. Held-out joint error after the three tasks (rad):
+
+    | | grape | carrot | sausage |
+    |---|---|---|---|
+    | GPM e999 | 0.0303 | 0.0275 | 0.0243 |
+    | seq_ft | 0.0405 | 0.0360 | 0.0244 |
+    | LoRA, one chain (rank 16, lr 3e-5, merged) | 0.0388 | 0.0418 | 0.0264 |
+    | replay, 20 % of each finished task's demos | 0.0286 | 0.0291 | 0.0237 |
+
+    - **LoRA forgets the earlier tasks, replay does not.** Replay and e999 cannot be told apart offline.
+    - **Replay is the reference, not an upper bound:** it stores old data, and LIBERO's upper bound is joint multitask
+      training. The 20 % is LIBERO's share, not its count of 10 demos (the user, 14 Dec).
+  - **LoRA on the arm, Wed 16 Dec** (`runs/2026-12-16_piper_lora_arm.md`): 15 of 30 (sausage 5, carrot 4, grape 6),
+    against e999's 25 and seq_ft's 13. Its model after carrot placed 5 of 10 grapes (4 by first runs) and 8 of 10
+    carrots.
+    - **It ran in sun; e999 and seq_ft did not.** Part of the gap to e999 may be the light.
+    - It kept grape where seq_ft lost it (6 against 0) and did worse on sausage (5 against 8). All six carrot failures
+      were at the grasp.
+    - 10 of its 52 runs ended on a PiperStudio safety stop, nine of them for joint angles outside the training range;
+      all sessions from 30 Nov to 14 Dec had 6 in 253.
+  - **Replay on the arm, Wed 16 Dec, no sun** (`runs/2026-12-16_piper_replay_arm.md`): 23 of 30 (sausage 8, carrot 9,
+    grape 6), or 21 by first runs (the user counted grape 23 and 73 by their second runs). Its model after carrot placed
+    7 of 10 grapes and 10 of 10 carrots.
+    - **It cannot be told apart from e999** (25 of 30), which stores no demos. Against seq_ft's 13: p = 0.017 (0.07 by
+      first runs).
+    - No safety stops. Its grape failures are two missed grasps and two releases that never came.
+  - **Open: LoRA's light.** LoRA is the only one of the four that ran in sun. Before its 15 is used against the others it
+    needs a block without sun, or e999 one in sun. Lab access ends Mon 21 Dec.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
@@ -542,8 +551,8 @@ The plan's gate (`thesis_plan.md`, Workstream F, F1):
     `--no-t1-check`.
   - h5py step-sliced reads (`[::k]`) are very slow; read contiguously, then subsample.
   - Measure demo joint speed against the robot's per-tick clip before choosing it.
-- **Disk:** `datasets/dobot/` (69 GB) and the Dobot runs in `results/` (about 6.7 GB) can be
-  deleted if space is needed.
+- **Disk:** `datasets/dobot/` (69 GB) was deleted on 14 Dec 2026. The Dobot runs in `results/` (about 6.7 GB)
+  can be deleted if space is needed.
 
 ## 4. Next, when back on the plan (priority order)
 
