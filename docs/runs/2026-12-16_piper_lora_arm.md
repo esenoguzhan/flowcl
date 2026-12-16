@@ -308,6 +308,11 @@ counted runs. On four of those it held the grape over the plate to the limit, wh
   seq_ft's sessions (154 / 150 / 150 against 155 / 152 / 150 and 154 / 151 / 150; 138 / 137 / 140 in sun).
 - **Why it did worse without sun is not known.** The difference is within chance (p = 0.19). The repeats also ran last,
   after about five hours on the arm, and no other model was scored after 17:00 to rule out a drift.
+  - **Filmed runs right after them speak against one, without being a control** (18:07–18:35, free scenes the user chose,
+    no forms, some stopped from the tab; read from the last frames). On one-object tasks the other models worked: carrot
+    alone placed 4 of 5, grape alone 4 of 5, and e999 3 of 3 carrots and 4 of 5 grapes. None of the 32 runs ended on a
+    safety stop. On sausage, both steps were done in 5 of 8 runs by the sausage-alone model and in 2 of 6 by e999, whose
+    sausage went into the pan every time.
 
 **Safety stops.** 10 of the 52 runs ended on one: 7 of 30 on `stage2.pt` (sausage 78, carrot 38 and 93, grape 64, 69, 70
 and 73) and 3 of 22 on `stage1.pt` (grape 28 and 73's first run, carrot 60's first run).
@@ -370,6 +375,7 @@ results/piper_rollouts/2026-12-16/
   1704…–1719…_rollout/       # stage2.pt, sausage again, without sun (10; reported apart)
   1734…–1745…_rollout/       # stage2.pt, carrot again, without sun (11; 173457 is 5's first run, 173501 its rerun)
   1747…–1759…_rollout/       # stage2.pt, grape again, without sun (10)
+  1807…–1835…_rollout/       # filmed free scenes, not scored (32): the three single-task models, then e999 on each task
   diag/                      # 14 Dec's scripts, changed only to skip the free-scene runs; new: strips.py, light_sessions.py
     pick_place_events.py, pick_place_sheets.py, timeline_sheet.py, strips.py, light_check.py, light.json,
     light_check.txt, light_sessions.py, light_sessions.txt, scene_diff.py, scene_diff.txt, fail_s1.jpg
