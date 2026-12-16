@@ -110,7 +110,8 @@ the grasp). So the step named here is weak evidence.
 
 ## 6. Next
 
-- **LoRA's arm session is done** (added Wed 16 Dec, afternoon): 15 of 30, `runs/2026-12-16_piper_lora_arm.md`. The
+- **LoRA's arm session is done** (added Wed 16 Dec, afternoon): 15 of 30 in sun and 9 of 30
+  repeated without it, `runs/2026-12-16_piper_lora_arm.md`. The
   predictions in §4 were wrong for it on sausage (5, not 8) and grape (6, not at most 3).
 - **Replay's is done too:** 23 of 30 (21 by first runs), `runs/2026-12-16_piper_replay_arm.md`. Its prediction in §4
   held for the total as counted.

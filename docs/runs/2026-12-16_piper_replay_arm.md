@@ -16,7 +16,7 @@ frames, not only from the forms, at the user's request.
   `replay_grape`, `replay_s1_grape`, `replay_s1_carrot`). Each checkpoint's own last task was served with the defaults,
   the earlier tasks with `--task`.
 - **Logs:** `results/piper_rollouts/2026-12-16/` (copied from `~/piper_rollouts/2026-12-16`; the 52 runs from 15:21 on).
-  Checks are in `diag/replay/` (§11).
+  Checks are in `diag/replay/` (§11). Runs after 16:44 are not part of this session.
 
 ## 1. The model
 
@@ -232,10 +232,10 @@ In brackets: by first runs, where a rerun was counted.
     scenes in either direction would not show.
   - **Offline and the arm agree on this pair:** the offline checks could not separate replay and e999 either.
   - **Grape is replay's weakest task**, as the earliest task was for seq_ft, but far milder (6 or 4, against 0).
+  - **Replay is well above LoRA in the same light:** LoRA's final model, repeated without sun later the same day, placed 9
+    of 30 (sausage 4, carrot 2, grape 3) against 23, p = 0.0006 (`runs/2026-12-16_piper_lora_arm.md` §6).
 - **Not shown:**
   - **That e999 and replay are equal**, or which is better.
-  - **How far LoRA is below replay on carrot and grape.** LoRA ran in sun and replay did not. On sausage the light does
-    not explain it: LoRA placed 4 of 10 on the same scenes without sun, later the same day.
   - **Replay's best form.** The buffer is the first 20 % of the demos, not a chosen or random sample, and it leaves out
     `new_grape_2`. Half of each batch is old data, so it saw half the new-task samples of the other methods.
   - **More than one seed** per method, or fresh scenes.
@@ -243,8 +243,7 @@ In brackets: by first runs, where a rerun was counted.
 ## 10. Next
 
 - All four methods of the forward three-task design have now run on the arm with their final and after-carrot models.
-- **LoRA's light:** checked on sausage only (`runs/2026-12-16_piper_lora_arm.md` §3). Carrot without sun would be the next
-  block. Lab access ends Mon 21 Dec.
+- **LoRA's light is settled:** without sun it did worse, not better (9 of 30 against 15).
 - The Wasabi backup has not been run since this session.
 
 ## 11. Files

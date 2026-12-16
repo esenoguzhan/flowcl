@@ -316,20 +316,20 @@ changes.
   - **LoRA on the arm, Wed 16 Dec** (`runs/2026-12-16_piper_lora_arm.md`): 15 of 30 (sausage 5, carrot 4, grape 6),
     against e999's 25 and seq_ft's 13. Its model after carrot placed 5 of 10 grapes (4 by first runs) and 8 of 10
     carrots.
-    - **It ran in sun; e999 and seq_ft did not.** The sausage block repeated without sun placed 4 of 10, so the light
-      does not explain sausage. The reported score stays the first block's 5 (the user). Carrot and grape are unchecked.
-    - It kept grape where seq_ft lost it (6 against 0) and did worse on sausage (5 against 8). All six carrot failures
-      were at the grasp.
-    - 10 of its 52 runs ended on a PiperStudio safety stop, nine of them for joint angles outside the training range;
-      all sessions from 30 Nov to 14 Dec had 6 in 253.
+    - **It ran in sun; e999 and seq_ft did not.** All three blocks repeated without sun the same day placed 9 of 30
+      (4, 2, 3), so the light does not explain the gap (p = 0.0001 against e999). The reported score stays the first
+      blocks' 15 (the user), the kinder of the two.
+    - It kept some of grape where seq_ft lost it (6 in sun and 3 without, against 0) and did worse on sausage (5 and 4
+      against 8). Nearly all its carrot failures are at the grasp.
+    - 19 of its 83 runs ended on a PiperStudio safety stop, 17 of them for joint angles outside the training range, with
+      and without sun. seq_ft and replay had none in 104; all sessions from 30 Nov to 14 Dec had 6 in 253.
   - **Replay on the arm, Wed 16 Dec, no sun** (`runs/2026-12-16_piper_replay_arm.md`): 23 of 30 (sausage 8, carrot 9,
     grape 6), or 21 by first runs (the user counted grape 23 and 73 by their second runs). Its model after carrot placed
     7 of 10 grapes and 10 of 10 carrots.
     - **It cannot be told apart from e999** (25 of 30), which stores no demos. Against seq_ft's 13: p = 0.017 (0.07 by
       first runs).
     - No safety stops. Its grape failures are two missed grasps and two releases that never came.
-  - **Open: LoRA on carrot without sun** (about 15 min), the largest gap to e999 (4 against 9). Lab access ends Mon
-    21 Dec.
+  - **The four methods are done on the arm** for this design, final and after-carrot models. Lab access ends Mon 21 Dec.
   - **e999 with the carrot, pot, grape and plate all on the table, Wed 16 Dec** (3 runs, an observation, not scored):
     it took the carrot first under the carrot instruction and under the grape one, and after the carrot it went on to
     the grape unasked. In the third run it never opened the gripper. The planned same-scene instruction test, with one
