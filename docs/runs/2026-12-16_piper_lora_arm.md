@@ -1,12 +1,14 @@
-# Piper on the arm (Wed 16 Dec): LoRA after grape → carrot → sausage placed 15 of 30 on the three tasks' held-out scenes (sausage 5, carrot 4, grape 6) against GPM e999's 25 (8, 9, 8) and seq_ft's 13 (8, 5, 0); it ran in sun, they did not. Its model after carrot placed 5 of 10 grapes and 8 of 10 carrots
+# Piper on the arm (Wed 16 Dec): LoRA after grape → carrot → sausage placed 15 of 30 on the three tasks' held-out scenes (sausage 5, carrot 4, grape 6) against GPM e999's 25 (8, 9, 8) and seq_ft's 13 (8, 5, 0); it ran in sun, they did not, but the sausage block repeated without sun placed 4 of 10. Its model after carrot placed 5 of 10 grapes and 8 of 10 carrots
 
 **Status: exploratory, ahead of F2–F4** (`thesis_plan.md`, Workstream F). The arm session of the LoRA baseline for the
 forward three-task design: its final model on all three tasks, then its model after carrot (`stage1.pt`) on grape and
 carrot (§7), as for seq_ft on 14 Dec (`runs/2026-12-14_piper_seqft_arm.md`). The user ran the arm. Claude checked every
 run afterwards from its logs and frames, not only from the forms, at the user's request.
 - **The light differs from the sessions it is compared with.** Sun fell on the table in all 52 runs; e999's session
-  (7 Dec) and seq_ft's (14 Dec) had none. No model was run on the same scenes in both lights, so part of the gap to
-  e999 may be the light (§8).
+  (7 Dec) and seq_ft's (14 Dec) had none.
+  - **Sausage was repeated without sun the same day: 4 of 10 against 5 in sun** (§3). So the sun does not explain
+    LoRA's sausage score.
+  - Carrot and grape were not repeated, so on those two part of the gap to e999 may still be the light (§8).
 - **Zero-shot:** replan 8 and blending off in every run (`execute_k` 8, `blend_s` 0). No robot-side action changes.
   PiperStudio's limits are as in its config; 60 s per run.
 - **Code:** flowcl `04f8629` on `piper-table2`. PiperStudio `0fbe50b`, clean (`dirty: false` in all 52 runs).
@@ -42,6 +44,8 @@ run afterwards from its logs and frames, not only from the forms, at the user's 
   - **One exception, the user's decision:** `stage1.pt` on grape 73 is counted by its second run ("use 2nd run for
     73"). The first ended on a safety stop at 3.8 s, before the gripper opened.
   - `stage1.pt` on carrot 60 was also run twice, after a safety stop at 9.2 s. Both runs failed.
+- **The sausage score is the first block's, 5 of 10** (the user's decision: "I will use the first one"), as the first-run
+  rule has it. The repeat without sun is reported apart (§3).
 - **A safety stop** ends a run when the policy asks for something outside PiperStudio's limits: a joint angle more than
   0.15 rad beyond the range of the task's training actions, or a first target too far from where the arm is. A run that
   had already placed its object when it was stopped counts as placed, as the user marked it (grape 69 and 73, and 28 on
@@ -82,6 +86,31 @@ empty close at 0.
 
 - **The failures are spread over both steps and their order:** three runs never carried the sausage (65, 78, 102), and
   two put it in the pan but never gripped the lid (21, 107).
+
+**The same ten scenes without sun, 17:04–17:19 (reported apart, not counted)**
+
+The same checkpoint and settings, one run per scene, in the order 21, 65, 78, 102, 107, 115, 20, 40, 76, 93. The first
+frames differ from the demos' by 4.6–6.3 grey levels, against 15.9–17.8 in the sun block. Checks are in
+`diag/sausage_nosun/`.
+
+| Run | Scene | Run time | Sausage grasp (held) | Into the pan | Lid grasp | Lid on | In sun | What happened |
+|---|---|---|---|---|---|---|---|---|
+| 171438 | 20 | 60.0 s (limit) | 6.3 s (22 mm) | never let go | — | ✗ | ✓ | held the sausage by the pan to the limit; the form ticks "in pan" |
+| 170446 | 21 | 26.1 s | 6.0 s (39) | ✓ | 17.7 s | **✓** | ✗ | |
+| 171613 | 40 | 28.1 s | 5.2 s (39) | ✓ | slipped at 15.0 s (12 mm) | ✗ | ✓ | one more empty close at the lid, then home |
+| 170552 | 65 | 25.6 s | 5.8 s (38) | ✓ | 15.6 s | **✓** | ✗ | |
+| 171717 | 76 | 60.0 s (limit) | 4.0 s (39) | ✓ | 35.6 s | ✗ | ✓ | three empty closes at the lid first; then held it beside the pan to the limit |
+| 170812 | 78 | 60.0 s (limit) | never | ✗ | never | ✗ | ✗ | the gripper never opened; hovered between the sausage and the lid |
+| 171911 | 93 | 30.0 s (**safety stop**, J3) | five closes, 0–13 mm | ✗ | — | ✗ | ✓ | pushed the sausage away |
+| 171028 | 102 | 22.4 s | 5.0 s (39) | ✓ | 14.2 s | **✓** | ✗ | |
+| 171137 | 107 | 60.0 s (limit) | 5.1 s (39) | ✓ | never | ✗ | ✗ | five closes at the lid, none holding the knob |
+| 171322 | 115 | 31.2 s | 6.0 s (39) | ✓ | 18.2 s | **✓** | ✓ | |
+
+**Success 4 of 10** (the forms agree on success in all ten).
+- **The sun is not what held LoRA back on sausage.** Both blocks are well below e999's and seq_ft's 8 of 10.
+- **Seven of the ten scenes changed between the two blocks:** 21, 65 and 102 were won, 20, 40, 76 and 93 lost. Only 115
+  placed twice, and 78 and 107 failed twice. So single scenes say little for this model; the block totals are steadier.
+- **Both blocks together: 9 of 20,** against 8 of 10 for e999 (Fisher p = 0.12).
 
 ## 4. Carrot (served with `--task carrot_pot_trim2_ho10_336`), 13:49–14:04
 
@@ -218,13 +247,15 @@ counted runs. On four of those it held the grape over the plate to the limit, wh
     sun. The scenes differ, so this is only a hint that sun makes the lid step harder.
   - **The reverse GPM model on 11 Dec** placed 7 of the 8 carrots it ran in sun, but only 1 of 6 sausage scenes rerun
     in sun (all six had already failed without it).
-- **So the sun may account for some of LoRA's failures, most plausibly on sausage, and these data cannot say how many.**
+- **On sausage the sun does not explain the score:** the same scenes without it gave 4 of 10 (§3). On carrot and grape
+  these data cannot say how many failures it caused.
 
 **Safety stops.** 10 of the 52 runs ended on one: 7 of 30 on `stage2.pt` (sausage 78, carrot 38 and 93, grape 64, 69, 70
 and 73) and 3 of 22 on `stage1.pt` (grape 28 and 73's first run, carrot 60's first run).
 - **This is new.** seq_ft had none in 52 runs, and all sessions from 30 Nov to 14 Dec together had 6 in 253 (Fisher
   p < 0.001). Nine of today's ten are joint angles outside the training range, against two of those six.
-- **It is probably not the sun alone:** the sausage-alone model had none in its 16 runs in today's sun.
+- **It is not the sun alone:** the sausage-alone model had none in its 16 runs in today's sun, and LoRA had one more in
+  its ten runs without sun (sausage 93).
 - Three came after the object was placed. The others ended runs that had not succeeded yet, so some could still have
   done so in the time left.
 
@@ -253,7 +284,7 @@ and 73) and 3 of 22 on `stage1.pt` (grape 28 and 73's first run, carrot 60's fir
   - **The offline checks misjudged this model again.** They flagged carrot's release, which worked whenever it had the
     carrot, and put grape near seq_ft's level, where the arm placed 6 against 0.
 - **Not shown:**
-  - **How LoRA does without sun**, or e999 in it. A few of e999's scenes rerun in sun would bound this.
+  - **How LoRA does without sun on carrot and grape**, or e999 in sun. Only sausage was repeated.
   - **That LoRA forgets less than seq_ft in general:** one seed per method, 10 scenes per task.
   - **Why LoRA leaves the training range so often.** The stops are counted here, not explained.
   - **LoRA's best setting on Piper.** Rank and learning rate come from LIBERO.
@@ -263,8 +294,8 @@ and 73) and 3 of 22 on `stage1.pt` (grape 28 and 73's first run, carrot 60's fir
 
 - **Replay (`replay_p20`) ran later the same afternoon, without sun:** 23 of 30 (21 by first runs), no safety stops
   (`runs/2026-12-16_piper_replay_arm.md`).
-- **A light control was not run.** It would be e999 in sun on a few scenes it placed on 7 Dec and LoRA missed today (for
-  example sausage 21, 65 and 102, carrot 5 and 71), or a LoRA block without sun.
+- **The light control was run on sausage only** (§3). Carrot without sun would be the next block: it has the largest gap
+  (4 against e999's 9).
 - The Wasabi backup has not been run since this session.
 
 ```
@@ -275,11 +306,13 @@ results/piper_rollouts/2026-12-16/
   1407…–1421…_rollout/       # stage2.pt, grape (10)
   1424…–1437…_rollout/       # stage1.pt, grape (11; 143731 is 73's first run, 143744 its counted rerun)
   1440…–1453…_rollout/       # stage1.pt, carrot (11; 144807 is 60's first run, 144839 its rerun)
+  1704…–1719…_rollout/       # stage2.pt, sausage again, without sun (10; reported apart)
   diag/                      # 14 Dec's scripts, changed only to skip the free-scene runs; new: strips.py, light_sessions.py
     pick_place_events.py, pick_place_sheets.py, timeline_sheet.py, strips.py, light_check.py, light.json,
     light_check.txt, light_sessions.py, light_sessions.txt, scene_diff.py, scene_diff.txt, fail_s1.jpg
     sausage/   sausage_events.{py,json,txt}, grasp_targets.{py,txt}, sausage_sheets.py, scenes_*.jpg, outcomes_*.jpg,
                fail_0.jpg, fail_1.jpg, free_scene_videos.jpg, free_scene_ends.jpg
+    sausage_nosun/  sausage_events.json, grasp_targets.txt, scenes_*.jpg, outcomes_*.jpg, fail_0.jpg, fail_1.jpg
     carrot/    carrot_events.json, all_closes.{py,txt}, lora_carrot_*.jpg, fail_0.jpg, fail_1.jpg
     grape/     grape_events.json, all_closes.{py,txt}, lora_grape_*.jpg, fail_0.jpg, fail_1.jpg, ends_check.jpg
     grape_s1/  grape_s1_events.{json,txt}, all_closes.txt, lora_s1_grape_*.jpg

@@ -234,8 +234,8 @@ In brackets: by first runs, where a rerun was counted.
   - **Grape is replay's weakest task**, as the earliest task was for seq_ft, but far milder (6 or 4, against 0).
 - **Not shown:**
   - **That e999 and replay are equal**, or which is better.
-  - **How far LoRA is below replay.** LoRA ran in sun and replay did not, so the 15 against 23 mixes method and light.
-    The control proposed for this, e999 in sun on scenes LoRA missed, was not run.
+  - **How far LoRA is below replay on carrot and grape.** LoRA ran in sun and replay did not. On sausage the light does
+    not explain it: LoRA placed 4 of 10 on the same scenes without sun, later the same day.
   - **Replay's best form.** The buffer is the first 20 % of the demos, not a chosen or random sample, and it leaves out
     `new_grape_2`. Half of each batch is old data, so it saw half the new-task samples of the other methods.
   - **More than one seed** per method, or fresh scenes.
@@ -243,8 +243,8 @@ In brackets: by first runs, where a rerun was counted.
 ## 10. Next
 
 - All four methods of the forward three-task design have now run on the arm with their final and after-carrot models.
-- **Before LoRA's number is used against the others,** LoRA needs a block without sun, or e999 one in sun. Lab access ends
-  Mon 21 Dec.
+- **LoRA's light:** checked on sausage only (`runs/2026-12-16_piper_lora_arm.md` §3). Carrot without sun would be the next
+  block. Lab access ends Mon 21 Dec.
 - The Wasabi backup has not been run since this session.
 
 ## 11. Files

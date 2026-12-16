@@ -316,7 +316,8 @@ changes.
   - **LoRA on the arm, Wed 16 Dec** (`runs/2026-12-16_piper_lora_arm.md`): 15 of 30 (sausage 5, carrot 4, grape 6),
     against e999's 25 and seq_ft's 13. Its model after carrot placed 5 of 10 grapes (4 by first runs) and 8 of 10
     carrots.
-    - **It ran in sun; e999 and seq_ft did not.** Part of the gap to e999 may be the light.
+    - **It ran in sun; e999 and seq_ft did not.** The sausage block repeated without sun placed 4 of 10, so the light
+      does not explain sausage. The reported score stays the first block's 5 (the user). Carrot and grape are unchecked.
     - It kept grape where seq_ft lost it (6 against 0) and did worse on sausage (5 against 8). All six carrot failures
       were at the grasp.
     - 10 of its 52 runs ended on a PiperStudio safety stop, nine of them for joint angles outside the training range;
@@ -327,8 +328,12 @@ changes.
     - **It cannot be told apart from e999** (25 of 30), which stores no demos. Against seq_ft's 13: p = 0.017 (0.07 by
       first runs).
     - No safety stops. Its grape failures are two missed grasps and two releases that never came.
-  - **Open: LoRA's light.** LoRA is the only one of the four that ran in sun. Before its 15 is used against the others it
-    needs a block without sun, or e999 one in sun. Lab access ends Mon 21 Dec.
+  - **Open: LoRA on carrot without sun** (about 15 min), the largest gap to e999 (4 against 9). Lab access ends Mon
+    21 Dec.
+  - **e999 with the carrot, pot, grape and plate all on the table, Wed 16 Dec** (3 runs, an observation, not scored):
+    it took the carrot first under the carrot instruction and under the grape one, and after the carrot it went on to
+    the grape unasked. In the third run it never opened the gripper. The planned same-scene instruction test, with one
+    fixed layout, has still not run. Runs 165359 and 165556 are logged as carrot 5 and 27; they are not held-out runs.
 - **The Dobot try-out is parked on branch `dobot-hw`** (not merged, never run on the robot).
   Its reusable pieces are listed in §3.
 - **C1 and its follow-up are finished** (records `runs/2026-10-08_high_protection_three_seeds.md`,
