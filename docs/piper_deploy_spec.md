@@ -158,6 +158,19 @@ returns
 - The operator stood in the top-left corner of the front view during recording, and that corner is
   masked. During rollouts, stay there or out of the view.
 
+**Cameras on the second table, and their settings (read Thu 17 Dec 2026).**
+- **Units:** front `CV27561000J3`, wrist `CV275610001S`, both Orbbec Gemini 305, firmware 1.0.70. Every arm session from
+  24 Nov to 16 Dec logs these two. `CV2T6610002D` above is the first table's front camera; it was not connected, so its
+  settings were not read.
+- **Intrinsics at 640×480** (px; fx, fy, cx, cy): front 370.76, 370.61, 321.40, 238.49; wrist 369.87, 369.73, 318.32,
+  239.42. That is about 82° × 66°, distortion ignored. The policy does not use them.
+- **Auto exposure and auto white balance are on, on both.** PiperStudio sets no camera property, so this very likely held
+  while recording and during the rollouts; no log records it. Sun on the table can therefore change the brightness and
+  colour of the whole image, not only the sunlit part. That follows from the settings and has not been measured.
+- The live exposure and gain read that evening are not session values: the exposure was close to its limit, so the
+  scene was probably dark.
+- All values, with distortion: `~/thesis/setup/camera_settings.json`, read by `read_cams.py` next to it.
+
 ## 4. The executor (the core of the robot side)
 
 One executor runs every chunked motion: policy rollouts, and recorded demos replayed as chunks
