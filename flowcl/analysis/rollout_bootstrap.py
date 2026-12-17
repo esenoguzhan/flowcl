@@ -199,3 +199,50 @@ def paired_rollout_bootstrap(run_a: RunRollouts, run_b: RunRollouts, metrics=MET
     draws_a, draws_b = metric_values(res_a, metrics), metric_values(res_b, metrics)
     n = int(sum(run_a.cells[c].size for c in need))
     return {m: _estimate(point_a[m] - point_b[m], draws_a[m] - draws_b[m], confidence, n) for m in metrics}
+
+
+def _need_cells(run: RunRollouts, cells) -> list[tuple[int, int]]:
+    need = sorted({(int(i), int(j)) for i, j in cells})
+    if not need:
+        raise ValueError("a mean over cells needs at least one cell")
+    missing = [c for c in need if c not in run.cells]
+    if missing:
+        raise ValueError(f"{run.label}: cells {missing} were not evaluated")
+    return need
+
+
+def _cell_mean(values: np.ndarray, need: list[tuple[int, int]]) -> np.ndarray:
+    return np.stack([values[..., i, j] for i, j in need], axis=-1).mean(axis=-1)
+
+
+def cells_bootstrap(run: RunRollouts, cells, n_bootstrap: int = DEFAULT_N_BOOTSTRAP,
+                    confidence: float = DEFAULT_CONFIDENCE, seed: int = 0) -> Estimate:
+    """Mean success over the listed ``(stage, task)`` cells (E3's plasticity: the diagonal at T5-T8), equal weights,
+    with the rollout-level CI. Over the final row it equals :func:`rollout_bootstrap`'s ACC."""
+    run.check_alignment()
+    need = _need_cells(run, cells)
+    draws = _cell_mean(_resampled([run], set(need), n_bootstrap, seed)[0], need)
+    return _estimate(_cell_mean(_point_matrix(run), need), draws, confidence, sum(run.cells[c].size for c in need))
+
+
+def paired_cells_bootstrap(run_a: RunRollouts, run_b: RunRollouts, cells, n_bootstrap: int = DEFAULT_N_BOOTSTRAP,
+                           confidence: float = DEFAULT_CONFIDENCE, seed: int = 0) -> Estimate:
+    """``mean(a) - mean(b)`` over the same cells with the same episode draw on both runs. Only the listed cells are
+    needed, so a run with a final row alone (the joint reference) pairs on that row."""
+    if run_a.task_keys != run_b.task_keys:
+        raise ValueError(f"{run_a.label} and {run_b.label} have different task orders")
+    if run_a.namespace != run_b.namespace:
+        raise ValueError(f"{run_a.label} ({run_a.namespace}) and {run_b.label} ({run_b.namespace}) are in "
+                         "different seed namespaces, so their rollouts are not paired")
+    for run in (run_a, run_b):
+        run.check_alignment()
+    need = _need_cells(run_a, cells)
+    _need_cells(run_b, cells)
+    for i, j in need:
+        if not run_a.seeds[(i, j)] or run_a.seeds[(i, j)] != run_b.seeds[(i, j)]:
+            raise ValueError(f"R[{i}][{j}] ({run_a.task_keys[j]}): {run_a.label} and {run_b.label} used different "
+                             "episode seeds, so the cell is not paired")
+    res_a, res_b = _resampled([run_a, run_b], set(need), n_bootstrap, seed)
+    point = _cell_mean(_point_matrix(run_a), need) - _cell_mean(_point_matrix(run_b), need)
+    return _estimate(point, _cell_mean(res_a, need) - _cell_mean(res_b, need), confidence,
+                     sum(run_a.cells[c].size for c in need))

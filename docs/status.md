@@ -716,7 +716,8 @@ rollout (`scripts/compare_smokes.py`, added in `bc57779`). Record:
    - Still to do: the form in `~/piper_studio` (`PolicyPanel.tsx`, `styles.css`, `types.ts` have
      uncommitted edits) and the start photo at Go.
 7. **Ask the supervisor (D1):** the plan has no jointly trained multitask upper bound.
-   **State: drafted (Sun 15 Nov), to send.** Draft:
+   **State: the user added the 8-task joint reference to E3 on Thu 17 Dec 2026** (three seeds, `queue_e3.sh`); the
+   4-task one is not planned. The message below was drafted on Sun 15 Nov; whether it was sent is not recorded. Draft:
 
    > The sequential results (4 tasks, 3 seeds; next, 8 tasks) are compared with sequential
    > fine-tuning and the baselines, but there is no jointly trained multitask reference: one

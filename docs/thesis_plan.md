@@ -325,6 +325,8 @@ of W6). The arms, per seed:
 | **adaptive GPM f = 0.9 (primary comparator)** | resume | ~6 h |
 | adaptive f = 0.7 | 4-task `seq_hetero` run (`scripts/queue_ne70.sh`), then resume | ~4.8 h + ~6 h |
 | flat 0.99, `gpm_projected_adam_e99` (reference; added Mon 16 Nov) | resume from stage 3 of C1's runs | ~6 h |
+| **flat 0.999, `gpm_projected_adam_e999` (the main arm; added Thu 17 Dec)** | 4-task run, then resume; first GPM arm of each seed | ~4.4 h + ~5.4 h |
+| joint reference (all eight tasks together; added Thu 17 Dec) | full run, 240,000 steps | ~6.5 h |
 | two-sided method | full run | ~10 h |
 | replay | full run | ~10 h |
 
@@ -342,6 +344,22 @@ of W6). The arms, per seed:
   `results/seq_hetero__gpm_projected_adam_e99__seed{0,1,2}`.
 - **GPU:** the two-sided arm is not run (D2 resolved to the minimum thesis, `status.md`), so a
   seed costs 48 − 10 + 6 = 44 h.
+
+**The flat-0.999 arm (added Thu 17 Dec 2026, the user's decision).** This amends E3's protocol after two 8-task seed-0 runs
+(seq_ft, adaptive f = 0.9) had been inspected on 15 Dec, so the choice is not blind; seeds 1–2, which had no 8-task run, are
+the prospective replication (`main_eval.yaml`, DISCLOSED).
+- **Why:** it is the threshold of the GPM runs on the Piper arm (e999), and it had no simulation run.
+- **It is the main arm of `main_eval.yaml`:** the primary comparison is flat 0.999 against plain GPM, in ACC. Adaptive
+  f = 0.9 becomes a comparator, because its threshold rises with the task count on every seed (median over layers 0.991
+  after T2, 0.997–0.998 after T3, 0.999 after T4), and the advantage
+  of its allocation over a flat threshold has not replicated (C1's follow-up: small, on one seed of three).
+- **f = 0.7 is descriptive and runs last,** after all three seeds of every other arm.
+- **Readings:** `scripts/main_eval.py` (`status` prints no success rate and may be used while E3 runs; `evaluate` refuses
+  until every run is finished or the freeze, and once it has run the queue trains nothing more). The plasticity comparison with seq_ft is of the whole method, because GPM also
+  freezes 22 % of the trained weights from Task 2 on; flat 0.999 against plain GPM is reported beside it.
+- **The joint reference** (`run_continual.py --joint-reference`, the user's decision) closes `status.md` §5.1 item 7 for
+  eight tasks: one policy trained on the union for the same total steps, its rollouts paired with the other arms'.
+- **How:** `configs/method/gpm_e999.yaml`; about 29 GPU-hours for three seeds.
 
 **Why f = 0.7 is not a full run (changed Mon 16 Nov 2026, before any f = 0.7 run).** A full run on
 `seq_hetero_t8` would get its own seed namespace, so none of its cells would be paired with the

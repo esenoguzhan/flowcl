@@ -49,9 +49,9 @@ def touch_run(res, name):
     return d
 
 
-E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_ne90_s0", "eight_gpm_ne90_s0", "eight_gpm_s0",
-            "four_gpm_e99_s0", "eight_gpm_e99_s0", "four_gpm_ne70_s0", "eight_gpm_ne70_s0", "four_replay_s0",
-            "eight_replay_s0"]
+E3_ORDER = ["four_seq_ft_s0", "eight_seq_ft_s0", "four_gpm_s0", "four_gpm_e999_s0", "eight_gpm_e999_s0", "four_gpm_ne90_s0",
+            "eight_gpm_ne90_s0", "eight_gpm_s0", "four_gpm_e99_s0", "eight_gpm_e99_s0", "four_replay_s0", "eight_replay_s0",
+            "four_gpm_ne70_s0", "eight_gpm_ne70_s0"]
 
 
 def test_scripts_parse():
@@ -68,9 +68,88 @@ def test_e3_runs_each_seed_in_order(tmp_path):
     assert trains == E3_ORDER
     assert "QUEUE DONE ok" in log
     # every arm but seq_ft gets both reports, each after its run and its reference
-    for m in ("gpm", "gpm_ne90", "gpm_e99", "gpm_ne70", "replay"):
+    for m in ("gpm", "gpm_ne90", "gpm_e99", "gpm_ne70", "replay", "gpm_e999"):
         assert f"report4_{m}_s0" in started(log) and f"report8_{m}_s0" in started(log)
     assert started(log).index("report8_gpm_ne90_s0") > started(log).index("eight_gpm_ne90_s0")
+
+
+def test_e3_runs_e999_early_in_each_seed_and_ne70_after_every_seed(tmp_path):
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000)])
+    assert done.returncode == 0, log
+    trains = [s for s in started(log) if s.startswith(("four_", "eight_"))]
+    assert len(trains) == 42 and len(set(trains)) == 42
+    assert trains[-6:] == [f"{k}_gpm_ne70_s{s}" for s in (0, 1, 2) for k in ("four", "eight")]
+    for s in (0, 1, 2):
+        i = trains.index(f"four_gpm_e999_s{s}")
+        assert trains[i - 1] == f"four_gpm_s{s}" and trains[i + 1] == f"eight_gpm_e999_s{s}"
+    four = next((tmp_path / "logs").rglob("four_gpm_e999_s1.log")).read_text()
+    res = tmp_path / "res"
+    assert "--method gpm_e999" in four and "--identity-stages 0 1" in four
+    assert f"--identity-reference-run {res}/seq_hetero__gpm_projected_adam__seed1" in four
+    assert f"--t1-reference-run {res}/seq_hetero__seq_ft__seed1" in four
+    eight = next((tmp_path / "logs").rglob("eight_gpm_e999_s1.log")).read_text()
+    assert f"--resume-run {res}/seq_hetero__gpm_projected_adam_e999__seed1" in eight and "--start-stage 4" in eight
+
+
+def test_e3_runs_the_joint_references_between_the_main_arms_and_ne70(tmp_path):
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000)])
+    s = [x for x in started(log) if not x.startswith("report")]
+    assert s[-9:-6] == ["joint_s0", "joint_s1", "joint_s2"] and s[-10] == "eight_replay_s2"
+    cmd = next((tmp_path / "logs").rglob("joint_s1.log")).read_text()
+    for arg in ("--curriculum seq_hetero_t8", "--amp", "--seed 1", "--joint-reference",
+                "--joint-eval-namespace seq_hetero__seq_ft__seed1", f"--results-root {tmp_path / 'res'}"):
+        assert arg in cmd
+    # complete runs are skipped, a run cut before its evaluation is moved aside and redone
+    joint = tmp_path / "res" / "joint__seq_hetero_t8__seed2"
+    (joint / "reference.json").unlink()
+    shutil.rmtree(tmp_path / "logs")
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000)])
+    assert done.returncode == 0 and started(log) == ["joint_s2"]
+    assert list((tmp_path / "res" / "interrupted").glob("joint__seq_hetero_t8__seed2.*"))
+
+
+def test_e3_a_closed_arm_is_not_trained_and_is_no_failure(tmp_path):
+    from flowcl.experiments import main_eval as me
+
+    res = tmp_path / "res"
+    touch_run(res, "seq_hetero__gpm_projected_adam_ne70__seed0")
+    me.close_arm(me.load_rule(), res, "adaptive_f07")
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000), "--seeds", "0"])
+    assert done.returncode == 0 and "QUEUE DONE ok" in log
+    trains = [s for s in started(log) if s.startswith(("four_", "eight_", "joint"))]
+    assert not [s for s in trains if "ne70" in s] and "eight_gpm_e999_s0" in trains and trains[-1] == "joint_s0"
+    assert "SKIP eight_gpm_ne70_s0 (closed on the record" in log
+
+
+def test_e3_trains_nothing_once_the_results_are_open(tmp_path):
+    opened = tmp_path / "res" / "e3" / "opened.json"
+    opened.parent.mkdir(parents=True)
+    opened.write_text("{}")
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000)])
+    assert done.returncode == 1 and started(log) == [] and "QUEUE DONE FAILED: results open" in log
+
+
+def test_e3_an_identity_failure_skips_the_joint_references(tmp_path):
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000), "--seeds", "0"],
+                    QUEUE_FAIL_STEP="four_gpm_e999_s0", QUEUE_IDENTITY_FAIL="four_gpm_e999_s0")
+    assert done.returncode == 1 and not [s for s in started(log) if s.startswith("joint")]
+
+
+def test_e3_a_deadline_in_the_main_block_never_starts_ne70(tmp_path):
+    done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(6), "--seeds", "0 1"])
+    assert done.returncode == 0 and not [s for s in started(log) if "ne70" in s]
+
+
+def test_e3_main_eval_rule_lists_the_queue_s_arms():
+    import yaml
+
+    rule = yaml.safe_load((ROOT / "configs/analysis/main_eval.yaml").read_text())
+    queue = (ROOT / "scripts/queue_e3.sh").read_text()
+    arms = re.search(r'^ARMS="([^"]+)"', queue, re.M).group(1).split()
+    assert sorted(rule["arms"].values()) == sorted(arms)
+    for c in rule["comparisons"].values():
+        assert {c["a"], c["b"]} <= set(rule["arms"])
+        assert "adaptive_f07" not in (c["a"], c["b"])        # descriptive only
 
 
 def test_e3_skips_existing_runs(tmp_path):
@@ -121,7 +200,8 @@ def test_e3_a_failed_gpm_run_skips_only_its_dependents(tmp_path):
     done, log = dry(tmp_path, "queue_e3.sh", ["--deadline", iso(1000), "--seeds", "0"], QUEUE_FAIL_STEP="four_gpm_s0")
     assert done.returncode == 1
     s = started(log)
-    for skipped in ("four_gpm_ne90_s0", "four_gpm_e99_s0", "four_gpm_ne70_s0", "eight_gpm_s0", "eight_gpm_ne90_s0"):
+    for skipped in ("four_gpm_ne90_s0", "four_gpm_e99_s0", "four_gpm_ne70_s0", "eight_gpm_s0", "eight_gpm_ne90_s0",
+                    "four_gpm_e999_s0", "eight_gpm_e999_s0"):
         assert skipped not in s
     assert "four_replay_s0" in s and "eight_replay_s0" in s
     assert "QUEUE DONE FAILED" in log

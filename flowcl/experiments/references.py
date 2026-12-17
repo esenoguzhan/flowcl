@@ -17,6 +17,9 @@ The joint reference deliberately uses the curriculum's own frozen §3.3 statisti
 fitted on the curriculum's first task. Refitting them over the union would give the
 reference a normalisation advantage the sequential runs never had, and the comparison
 would partly measure that.
+
+Batches are drawn uniformly over the union's training windows, so a task with longer demos
+gets more of them; the sequential runs give every task the same number of steps.
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from flowcl.envs.evaluation import EvaluationReport, evaluate_tasks
 from flowcl.envs.libero_env import EvalConfig
 from flowcl.train.pipeline import train_on_tasks
 from flowcl.train.trainer import TrainConfig
+from flowcl.utils.run import git_sha
 
 
 def joint_run_id(curriculum_name: str, seed: int) -> str:
@@ -89,6 +93,9 @@ def run_joint_reference(
     dataset_dir: Path | None = None,
     results_root: Path | None = None,
     pretrained: bool = True,
+    eval_namespace: str | None = None,
+    exist_ok: bool = False,
+    require_clean_tree: bool = False,
 ) -> ReferenceReport:
     """Train one policy on the union of the curriculum's tasks and evaluate all of them.
 
@@ -96,13 +103,22 @@ def run_joint_reference(
     stage, or the joint reference sees fewer gradient steps per task than the sequential
     runs and understates the achievable ceiling. The caller owns that choice because it
     is a budget decision, but the run's ``config.yaml`` records ``steps`` either way.
+
+    ``eval_namespace`` is the rollout seed namespace (§8.3); ``None`` is the run's own id. With
+    the sequential runs' namespace (``seq_hetero__seq_ft__seed0``) episode ``e`` of a task starts
+    from the same state and noise here as there, so their final rows pair episode by episode.
+    Training does not depend on it. ``reference.json`` is written last: it marks a complete run.
     """
+    if require_clean_tree and git_sha().endswith("-dirty"):
+        raise RuntimeError(f"working tree is dirty ({git_sha()}); commit first, or pass --allow-dirty (recorded).")
+    run_id = joint_run_id(curriculum.name, seed)
+    namespace = eval_namespace or run_id
     trained = train_on_tasks(
         curriculum.refs,
         spec=spec,
         policy_config=policy_config,
         train_cfg=train_cfg,
-        run_id=joint_run_id(curriculum.name, seed),
+        run_id=run_id,
         seed=seed,
         n_demos=curriculum.stages[0].n_demos,
         dataset_dir=dataset_dir,
@@ -112,8 +128,9 @@ def run_joint_reference(
             "role": "joint_multitask_reference",
             "spec_sections": ["10.4 references"],
             "curriculum": curriculum.name,
+            "eval_namespace": namespace,
         },
-        exist_ok=True,
+        exist_ok=exist_ok,
     )
 
     report = evaluate_tasks(
@@ -121,11 +138,13 @@ def run_joint_reference(
         curriculum.refs,
         spec,
         trained.stats,
-        run_id=trained.run.run_id,
+        run_id=namespace,
         cfg=eval_cfg,
         bootstrap=bootstrap,
         stage=None,
     )
+    report.method_run_id = run_id
+    report.seed_namespace_run_id = namespace
     report.save(trained.run.artifact("eval.json"))
 
     reference = ReferenceReport(

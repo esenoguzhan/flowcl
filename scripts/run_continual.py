@@ -84,6 +84,13 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--joint-eval-namespace",
+        default=None,
+        metavar="RUN_ID",
+        help="With --joint-reference: take the rollout seeds from this run's namespace (e.g. "
+             "seq_hetero__seq_ft__seed0), so its episodes pair with the sequential runs'.",
+    )
+    parser.add_argument(
         "--allow-dirty",
         action="store_true",
         help="Run on an uncommitted tree (recorded). Final Stage A runs must not use this.",
@@ -208,6 +215,8 @@ def main() -> None:
              "report (commit, source SHAs, thresholds) to OUT and create no run. Exit 1 if the check fails.",
     )
     args = parser.parse_args()
+    if args.joint_eval_namespace is not None and not args.joint_reference:
+        parser.error("--joint-eval-namespace needs --joint-reference")
     if (args.resume_run is None) != (args.start_stage == 0):
         parser.error("--resume-run and --start-stage K (K >= 1) go together")
     if args.check_resume_only and args.resume_run is None:
@@ -262,7 +271,11 @@ def main() -> None:
             eval_cfg=eval_cfg,
             seed=args.seed,
             bootstrap=eval_payload.get("bootstrap"),
+            results_root=args.results_root,
             pretrained=not args.no_pretrained,
+            eval_namespace=args.joint_eval_namespace,
+            exist_ok=args.exist_ok,
+            require_clean_tree=not args.allow_dirty,
         )
         print(f"[flowcl] joint reference mean success {reference.mean_rate():.3f}")
         return

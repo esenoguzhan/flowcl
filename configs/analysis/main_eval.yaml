@@ -1,0 +1,165 @@
+# E3, the 8-task evaluation: the decision rule (docs/thesis_plan.md, E3). Runs: scripts/queue_e3.sh. Readings:
+# scripts/main_eval.py (flowcl/experiments/main_eval.py).
+#
+# STATUS OF THIS RULE. An amended protocol, not a blind one. It was written on 17 Dec 2026, after two 8-task development
+# runs (seed 0) had been inspected on 15 Dec (DISCLOSED below), and committed before any further 8-task run finished. Seeds 1
+# and 2 had no 8-task run when it was written: they are a prospective replication.
+#
+# QUESTION. Strong GPM protection keeps four tasks but nearly fills the trunk. Over eight tasks, does it still end with
+# higher overall performance than plain GPM, and how well does the policy still learn the new tasks T5-T8?
+#
+# THE MAIN ARM is GPM with a flat 0.999 threshold from Task 2 on (gpm_e999), the setting of the GPM runs on the Piper arm.
+# "Adaptive" GPM (f = 0.9: keep 90 % of what is new to the memory) is a comparator. On the 4-task runs (env A, seeds 0-2)
+# its median threshold over layers was 0.991, 0.997-0.998 and 0.999 after T2, T3 and T4 on every seed: in practice a
+# threshold that rises with the task count. At T2, at matched protection, a flat 0.99 gave its gain over plain GPM
+# (configs/analysis/high_protection.yaml: "unresolved" between the two; its follow-up found a small adaptive advantage on
+# seed 2 only), and no tested allocation rule beat a flat threshold at matched capacity (configs/analysis/
+# allocation_rules.yaml, seed 0).
+#
+# CHANGED FROM THE PLAN, all on 17 Dec 2026:
+#   * The plan's primary claim was two-sided protection against adaptive f = 0.9. That arm is not run (D2 resolved to the
+#     minimum thesis).
+#   * Flat 0.999 was added and made the main arm, at the user's request. It had no simulation run. Its Piper results were
+#     known (25 of 30 placed, forward order, 7 Dec).
+#   * f = 0.7 is descriptive, runs last and may be closed early (OPENING).
+#   * The joint reference was added at the user's request: one policy trained on all eight tasks together. It had no run.
+#   Seeds, metrics, the 10 pp margin and "same sign on all three seeds" are the plan's.
+#
+# DISCLOSED.
+#   * seq_ft and adaptive f = 0.9 finished eight tasks on seed 0 on 5 Dec 2026. On 15 Dec a Claude session surveying the
+#     results printed their final ACC, NBT, AUC and per-task forgetting.
+#   * The main arm was chosen after that date, by the user. The session that wrote this rule had not read those numbers or
+#     any other 8-task result; that does not make the choice blind.
+#   * Seed 0 is the development seed. Every "replicated" label below needs seeds 1 and 2.
+#   * The 4-task results of every arm but flat 0.999 (env A, three seeds; env B, some arms on seeds 0-1) were known.
+#
+# PREDICTION, made before any flat-0.999 run in simulation, from the stored T2 spectra of the env-A adaptive runs (the same
+# T2 Gram up to the machine): after T2, flat 0.999 protects 74.3 / 76.1 / 75.1 % of the registry weights on seeds 0 / 1 / 2
+# and 95 % of the trunk, against adaptive's 56-57 % and 78 %. So it meets the capacity limit earlier than any other arm.
+#
+# RUNS. Env B only (ThinkStation-2, torch 2.9.1+cu128), results/envB/. Each arm is a 4-task seq_hetero run resumed at stage 4
+# into seq_hetero_t8. Every arm of a seed shares the seed namespace, so rollouts pair episode by episode. Env-A runs are
+# never paired with these or pooled with them.
+#
+# METRICS, per run, from R[i][j] (success on task j after stage i, 0-based, 50 rollouts per cell):
+#   ACC         mean_j R[7][j], overall performance
+#   plasticity  mean of R[j][j] over j = 4..7 (T5-T8 when just learned)
+#   NBT, per-task forgetting    retention; always reported beside ACC, never a claim on their own
+#   capacity    parameter-weighted protected fraction, after each task and at the end
+# The joint reference trains for the same total (8 x 30,000 steps) on the union of the eight tasks, in batches drawn
+# uniformly over its training windows, with Task 1's normalisation like every other run. It has one final row and no stages,
+# so it gets ACC and per-task success only. Its rollouts use the seed's namespace, so they pair with the other arms' final
+# rows.
+# Differences use the rollout-paired bootstrap (flowcl/analysis/rollout_bootstrap.py), per seed. Its 95 % interval is about
+# those trained policies, not about future training runs.
+#
+# LABELS for a difference D = a - b:
+#   higher_replicated   D > 0 on seeds 0, 1 and 2, and the interval's lower bound > 0 on seeds 1 and 2
+#   higher_direction    D > 0 on seeds 0, 1 and 2, but not higher_replicated
+#   lower_replicated, lower_direction    the same with the signs reversed
+#   not_shown           anything else
+#   incomplete          a seed is missing or invalid (no other label is then given)
+#   noninferior (a separate flag)        the interval's lower bound > -margin on seeds 1 and 2, each on its own
+# The flag bounds how much worse a can be than b, in the averaged metric: "no more than 10 pp worse". It says nothing about
+# how much better a may be, so it is not equivalence and never "within 10 pp", and it is not task-by-task noninferiority.
+# It can hold together with a lower_* label: a loss can be real and still smaller than the margin.
+#
+# PRIMARY.    ACC, flat 0.999 minus plain GPM.
+# SECONDARY.
+#   price       plasticity, flat 0.999 minus seq_ft: how much worse the whole method learns new tasks than unprotected
+#               training. It does not isolate occupied capacity: from Task 2 on GPM also freezes every trained weight outside
+#               its registry (22 % of them), and the two runs have different histories.
+#                 noninferior       "mean T5-T8 success when just learned is no more than 10 pp worse than fine-tuning's on
+#                                   each of seeds 1 and 2"
+#                 lower_replicated  "the full GPM method learns new tasks less well than fine-tuning here"
+#   schedule    ACC, adaptive f = 0.9 minus flat 0.999: two complete strategies. They differ in how the threshold moves and
+#               in how much is protected, so neither outcome isolates the schedule.
+#                 higher_replicated     "the rising threshold ended higher than the flat one", beside the capacity difference
+#                 reverse noninferior   "flat 0.999's ACC is no more than 10 pp worse than adaptive's on each of seeds 1
+#                                       and 2"
+#               Both can hold; then both sentences are given.
+# One primary and two secondary comparisons; no correction for multiple comparisons, and the thesis says so.
+#
+# DESCRIPTIVE (no label, per seed with intervals, whatever they show): plasticity, flat 0.999 minus plain GPM (both freeze
+# the same weights, so this is the closer reading of what more protection does to new tasks); flat 0.99 against flat 0.999
+# and against adaptive f = 0.9; adaptive f = 0.9 against plain GPM; capacity against ACC for the flat thresholds (0.95, 0.99,
+# 0.999) and for f = 0.7 and 0.9, an empirical frontier and not a curve; replay as a reference that stores old data; seq_ft
+# as the unprotected one; the joint reference's ACC beside every arm's (what one set of weights reaches when nothing is
+# learned in sequence; it sees all the data at once, so it is a reference and not a method, and it is not a strict upper
+# bound); every per-task cell; probe losses; timing and memory.
+#
+# VALIDITY.
+#   * Every run: the production recipe below, the seed's namespace, and 50 rollouts in every cell a metric needs.
+#   * GPM and replay arms: the strict 4-task and 8-task sequence reports pass every structural check (provenance, resume
+#     chain, namespace, pairing, identity, memory chaining). The reports' own performance thresholds are not a gate.
+#   * seq_ft is the reference of those reports and has none of its own. The same structural checks run on it directly;
+#     "t1_pairing" does not apply, because it is the run the others' Task 1 is paired with.
+#   * The joint reference: reference.json exists and git_sha is clean.
+#   * At opening the structural checks are repeated on the files as they are then, not read from the saved reports. A run
+#     that cannot be read is invalid; the other comparisons go on. While a run is invalid the results do not open, because
+#     it could still be retrained, unless that is accepted on the record (--accept-invalid).
+#   A run cut by a crash or a deadline is retrained from the start of its step with the same seed and config; its partial
+#   output is not read. Nothing missing is filled in: a comparison without all three seeds is `incomplete`, and the seeds it
+#   has are shown.
+#
+# OPENING. Results stay closed until every run below is finished, or the experiments freeze. Until then only these are read:
+#   * the queue's status log (results/logs/queue_*_e3/queue.log: step names, return codes, times). A report step that ends
+#     with rc=3 failed a structural check; rc=0 says nothing about performance;
+#   * `scripts/main_eval.py status`, which prints which runs are finished and valid, and why not, and no success rate;
+#   * GPU, memory and disk use.
+# Not read: the per-run training logs (they print rollout outcomes), the report logs (success matrices), result.json, eval/,
+# report.json. If a run crashes, only the traceback at the end of its log is read.
+# f = 0.7 may be closed unfinished before opening, on the record (`scripts/main_eval.py close adaptive_f07`, written to
+# results/envB/e3/closed.json). The queue then trains no more of it, and the seeds it has are shown.
+# Opening is recorded in results/envB/e3/opened.json before any result is computed, and the queue trains nothing after it.
+# No arm, seed, setting or label is added, dropped or changed after opening. Anything else is marked exploratory.
+
+curriculum: seq_hetero_t8
+source_curriculum: seq_hetero
+results_root: results/envB
+seeds: [0, 1, 2]
+development_seed: 0
+replication_seeds: [1, 2]
+freeze: 2027-01-25
+
+arms:                                # role -> configs/method/<file>
+  seq_ft: seq_ft
+  plain: gpm
+  flat999: gpm_e999                  # the main arm
+  adaptive: gpm_ne90
+  flat99: gpm_e99
+  replay: replay
+  adaptive_f07: gpm_ne70             # descriptive only; runs last
+may_close: [adaptive_f07]
+
+production:
+  train: {steps: 30000, batch_size: 64, lr: 1.0e-4, amp: true}
+  joint_steps: 240000
+
+metrics:
+  plasticity_tasks: [4, 5, 6, 7]     # T5-T8, the diagonal
+  n_episodes: 50
+  confidence: 0.95
+  noninferiority_margin: 0.10
+
+comparisons:                         # D = a - b
+  primary: {metric: ACC, a: flat999, b: plain}
+  price: {metric: plasticity, a: flat999, b: seq_ft}
+  schedule: {metric: ACC, a: adaptive, b: flat999, reverse_noninferiority: true}
+
+descriptive_pairs:                   # no label
+  - {metric: plasticity, a: flat999, b: plain}
+  - {metric: ACC, a: flat99, b: flat999}
+  - {metric: ACC, a: flat99, b: adaptive}
+  - {metric: ACC, a: adaptive, b: plain}
+frontier_flat: [plain, flat99, flat999]
+frontier_new_energy: [adaptive_f07, adaptive]
+references: [seq_ft, replay, joint]
+joint_run: joint__seq_hetero_t8__seed{seed}
+
+predicted_t2_protected_fraction:     # percent of registry weights after T2, flat 0.999 (env-A spectra)
+  0: 74.3
+  1: 76.1
+  2: 75.1
+
+out: e3/main_eval.json

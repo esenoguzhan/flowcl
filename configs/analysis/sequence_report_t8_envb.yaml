@@ -7,7 +7,7 @@
 # reference's directory name, as flowcl/experiments/t8_smoke.py built them in code for the 17 Nov smoke.
 #
 # These reports are the structural gate only: provenance, resume chain, namespace, identity, memory chaining. E3's
-# readings are configs/analysis/main_eval.yaml's, committed before any E3 result is opened.
+# readings are configs/analysis/main_eval.yaml's (its chronology is stated there).
 criteria:
   margin_pp: 15
   expected_thresholds_by_reference:
