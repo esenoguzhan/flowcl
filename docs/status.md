@@ -1,4 +1,4 @@
-# Status: where the thesis stands (Sun 18 Oct 2026, week W2 of `docs/thesis_plan.md`)
+# Status: where the thesis stands (Tue 29 Dec 2026, week W13 of `docs/thesis_plan.md`)
 
 This is the handoff page: what is done, what is parked, what comes next. The plan itself is
 `docs/thesis_plan.md`; every result has a record in `docs/runs/`. Update this page when the state
@@ -6,7 +6,20 @@ changes.
 
 **Deadline:** submission ~1 Mar 2027. Experiments freeze at W17 (25 Jan).
 
-**Right now:** back on the plan.
+**Right now:** E3 is finished and its results are open. Next in the plan is Track 2 step 4 (§4, item 1).
+- **E3, the 8-task evaluation: done, opened Tue 29 Dec** (results `runs/2026-12-29_e3_results.md`; runs
+  `runs/2026-12-27_e3_runs.md`; rule `configs/analysis/main_eval.yaml`). Eight arms, three seeds, 45 runs, all
+  valid.
+  - **Primary: GPM 0.999, the main arm, ends below plain GPM on every seed.** ACC −5.5 / −3.5 / −4.0 pp:
+    `lower_replicated`, and no more than 10 pp worse.
+  - **Price:** it learns T5–T8 28–32 pp less well than fine-tuning (`lower_replicated`).
+  - **Schedule:** adaptive f = 0.9 ends above it, +5.0 / +13.0 / +14.8 pp (`higher_replicated`).
+  - **Mean ACC:** joint 94.1, replay 84.6, f = 0.7 44.2, f = 0.9 30.7, flat 0.99 29.8, plain 24.1,
+    GPM 0.999 19.8, fine-tuning 11.7. f = 0.7 is the best GPM arm on every seed, but it was descriptive only.
+  - **Capacity:** GPM 0.999 protects 95.5 % of the trunk after T2, as the rule predicted.
+  - **Four tasks do not predict eight:** flat 0.99 and f = 0.9 fall from 87 and 86 after T4 to 30 and 31.
+  - **Closed for good:** nothing in E3 may be trained, added or changed. Anything new is exploratory.
+  - **Timing:** GPM's hours from this queue are not clean (runs record); do not use them as its cost.
 - **The Dobot demo was cancelled on Wed 7 Oct:** the robot is not available.
 - **AgileX stays the Stage B robot.** The user is setting up the arms in the lab; hardware
   deployment comes later.
@@ -432,6 +445,7 @@ changes.
 | **C1-b** allocation rules at matched capacity (seed 0, env B, pre-E3) | done: room **`allocation_hurts`** (ΔACC −4.0 pp [−7.5, −0.7]); novelty −1.0 [−4.0, +2.0] and size +0.8 [−2.3, +4.0] `unresolved`. No arm goes to seeds 1–2; E3 keeps its flat-0.99 arm and takes no new one. T4 rerun check amended to a McNemar tolerance (env-B render noise) before the outcome was read | `runs/2026-11-22_allocation_rules_envb_seed0.md` |
 | **C2** reverse order × 3 seeds | done: `inconclusive` / `task` / `both` (no three-seed recurrence; Object lost across Spatial every seed; adaptive trade replicates) | `runs/2026-10-0{3,4}_reverse_order_seed*.md` |
 | **D** Track 2 (offline predictors) | **step 2 done: the measures M0–M3** (`d213ddb`/`99e8083`): 449 cells, bundle `5be958cc…`, instrument checks 281/281 within 2.1e-5; descriptive only (`runs/2026-10-13_track2_measures.md`). **Step 1 done: the development manifest** (`2ec4c03`, merged): 449 cells (checkpoint × trained task, 50 rollouts) under 24 roots; seed 0's shared stage 0 holds 214; 63 bitwise duplicates collapsed (one disagrees by 2/50 rollouts); 114 depth-1 / 147 first-divergence branches (branch definition changed in `thesis_plan.md` §D, the literal one kept as sensitivity); held-out key set published. **Next: step 3's rule**, then validation and the freeze | freeze target Wed 28 Oct, **hard deadline Fri 30 Oct**; `runs/2026-10-12_track2_manifest.md` |
+| **E3** 8-task evaluation (8 arms × 3 seeds, env B) | **done, opened Tue 29 Dec.** Primary, ACC of flat 0.999 − plain GPM: −5.5 / −3.5 / −4.0 pp, **`lower_replicated`** (`noninferior` at 10 pp). Price, plasticity against seq_ft: −32.0 / −28.0 / −29.0, `lower_replicated`. Schedule, ACC of f = 0.9 − flat 0.999: +5.0 / +13.0 / +14.8, `higher_replicated`. Mean ACC: joint 94.1, replay 84.6, f = 0.7 44.2 (descriptive), f = 0.9 30.7, flat 0.99 29.8, plain 24.1, flat 0.999 19.8, seq_ft 11.7. Replay's runs are a rerun after its time limit, made before the opening | `runs/2026-12-29_e3_results.md`, `runs/2026-12-27_e3_runs.md` |
 | **E1** two-sided go/no-go | done: **`fail`** (`near_full_rank`; trunk 0.861 vs GPM 0.933) | `runs/2026-10-02_twosided_gonogo.md` |
 | **E1-B** angle-B capacity gate (recovery-weighted executed prefix) | done: **`fail`** (`near_full_rank`; trunk 0.861 vs GPM 0.933, the same as E1 to three decimals; every weighting 0.850–0.870) | `runs/2026-10-17_twosided_angleb.md` |
 | **E2** pilots | **not run:** angle A is off (E1), angle B is off (E1-B). **D2 resolves to the minimum thesis** (pre-written in E1-B's rule) | `runs/2026-10-02_twosided_gonogo.md`, `runs/2026-10-17_twosided_angleb.md` |
@@ -587,8 +601,9 @@ The plan's gate (`thesis_plan.md`, Workstream F, F1):
      found no paper with the new-energy rule itself, but raising ε for later tasks is prior
      practice (GPM's CIFAR-100 schedule, InfLoRA's linear one). So the rule's claim rests on
      beating a flat threshold, which C1 did not show.
-   - The arm resumes C1's e99 runs to T8, about 6 h per seed. It goes into `main_eval.yaml`, which
-     is not written yet.
+   - **E3's answer** (29 Dec, `runs/2026-12-29_e3_results.md`; descriptive for this pair): over eight tasks,
+     flat 0.99 − f = 0.9 in ACC is +7.5 [+3.0, +12.0] / −5.7 [−10.0, −1.5] / −4.3 [−8.8, +0.3] pp. The sign
+     changes between seeds, so neither is shown to be better. Env B, so not C1's env-A runs.
    - **The matched-capacity test (allocation pilot, 22 Nov, seed 0, env B) did not show it
      either.**
      - The new-energy rule at e99's exact capacity: −1.0 pp [−4.0, +2.0].
@@ -656,7 +671,7 @@ The plan's gate (`thesis_plan.md`, Workstream F, F1):
      - **A side finding, fixed** (`b7013ba`): a standalone evaluation encoded T1's instruction in
        fp32, while the run had encoded it under AMP, so T1 never reproduced a run's own cell, on
        gamma either. `evaluate.py --runner-text-cache` fixes it.
-   - **Next:** Track 2 step 4 (item 1), then `main_eval.yaml` and E3.
+   - **E3 is done** (29 Dec; the top of this page). **Next:** Track 2 step 4 (item 1).
 
 ## 5. To do: thesis figures and what they need measured (noted Thu 12 Nov)
 
@@ -716,7 +731,7 @@ rollout (`scripts/compare_smokes.py`, added in `bc57779`). Record:
    - Still to do: the form in `~/piper_studio` (`PolicyPanel.tsx`, `styles.css`, `types.ts` have
      uncommitted edits) and the start photo at Go.
 7. **Ask the supervisor (D1):** the plan has no jointly trained multitask upper bound.
-   **State: the user added the 8-task joint reference to E3 on Thu 17 Dec 2026** (three seeds, `queue_e3.sh`); the
+   **State: done for eight tasks** (E3, added by the user on Thu 17 Dec 2026, three seeds): ACC 94.8 / 93.2 / 94.2. The
    4-task one is not planned. The message below was drafted on Sun 15 Nov; whether it was sent is not recorded. Draft:
 
    > The sequential results (4 tasks, 3 seeds; next, 8 tasks) are compared with sequential
@@ -750,7 +765,7 @@ rollout (`scripts/compare_smokes.py`, added in `bc57779`). Record:
 | Adaptive GPM | Object retention, plain against adaptive, per seed | +66 / +64 / +56 pp after Goal | made, `adaptive_vs_plain_object.png` |
 | Controls | e99 and reverse order as per-seed paired differences | Allocation, or only more protection | made, `controls.png` |
 | Capacity | Protected fraction of the trunk after T1–T4 | Protection uses up capacity | made, `protected_fraction_t1_t4.png` |
-| Capacity | Protected fraction after T5–T8; overall success against capacity for plain, f 0.7, f 0.9 and flat 0.99 | | waiting for data (E3) |
+| Capacity | Protected fraction after T5–T8; overall success against capacity for plain, f 0.7, f 0.9, flat 0.99 and flat 0.999 | More protection does not mean a higher end score | **data ready** (E3), not made yet |
 | Baselines | Final success per task and method | Replay marked as not exemplar-free | made, `baselines_final.png` |
 | Negative results | Two-sided fraction 0.861 against GPM 0.933 and the 0.50 threshold; recovery injury rate by offset type and phase | Why the two-sided line stopped | made, `twosided_fraction.png`, `recovery_injury.png` |
 | Hardware | Setup photo with mask and crop | | made (existing `docs/assets/piper_*.jpg`) |
